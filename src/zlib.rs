@@ -1,4 +1,4 @@
-//! zlib (the system library, the one Python's zlib module and ctypes use) and
+//! zlib (libz-sys, built in) and
 //! zlib-ng 2.2.5 (from libz-ng-sys, native `zng_` API), with the semantics of
 //! Python's `compressobj`: `compress` feeds input with Z_NO_FLUSH, `flush`
 //! runs one flush mode, `try_clone` is deflateCopy. Output does not depend on
@@ -105,7 +105,7 @@ fn zeroed<T>() -> Box<T> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Engine {
-    /// The system zlib (Python's `zlib`).
+    /// zlib (libz-sys).
     Zlib,
     /// zlib-ng 2.2 (Python's `zlib_ng`).
     Ng,
@@ -125,9 +125,9 @@ pub struct Deflater {
 
 /// How big an output buffer each deflate() call gets within one
 /// compress()/flush(). Level 0 (deflate_stored) sizes its blocks by the
-/// output space, so this must be what the Python extension's caller gives:
+/// output space, so these sizes are part of what a pointer means:
 /// CPython 3.12's zlib grows in blocks of 32K, 64K, 256K, 1M, ...; the
-/// zlib_ng module starts at 16K and doubles its buffer; msword_compressor
+/// zlib_ng module starts at 16K and doubles its buffer; the Word profile
 /// hands deflate a fixed 64K buffer per call.
 #[derive(Clone, Copy)]
 enum Sched {

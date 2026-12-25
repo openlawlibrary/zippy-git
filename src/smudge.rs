@@ -1,4 +1,4 @@
-//! smudge_filter.py: a pointer becomes the original document again, or
+//! A pointer becomes the original document again, or
 //! nothing at all (the caller then writes the pointer text and reports it).
 
 use std::borrow::Cow;

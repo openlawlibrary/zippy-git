@@ -1,4 +1,4 @@
-//! The one zip writer (zip_layout.py): smudge writes documents with it, clean
+//! The one zip writer: smudge writes documents with it, clean
 //! runs it on the original's compressed bytes and records what differs as a
 //! layout patch. Also the reserved `.zippy/` paths and `safe_name`.
 

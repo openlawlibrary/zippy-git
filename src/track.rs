@@ -1,5 +1,4 @@
-//! zippy_track.py (`git zippy track` / `untrack`) and zippy_checkout.py
-//! (`git zippy checkout`).
+//! `git zippy track`, `untrack` and `checkout`.
 
 use std::io::Write;
 use std::path::Path;

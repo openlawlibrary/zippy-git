@@ -1,7 +1,6 @@
-//! The fallback compression (preflate_fallback.py), linked in: the Python
-//! extension runs preflate-rs in a helper process; here it is a library
-//! call, with the same configuration and the same version tag, so the
-//! corrections are the same bytes and the pointers interchangeable.
+//! The fallback compression , preflate-rs, linked in. Its version
+//! and configuration decide the bytes of the corrections, so pointers name
+//! the version.
 
 
 
@@ -20,9 +19,8 @@ pub fn version() -> String {
     format!("preflate-rs/{PREFLATE_VERSION}")
 }
 
-/// The Python extension finds its helper through $ZIPPY_PREFLATE; pointing
-/// it nowhere turns the fallback off (bench_versions' `no-helper` runs).
-/// Here the library is always linked, so only that switch matters:
+/// $ZIPPY_PREFLATE turns the fallback off, for measurements (bench_versions'
+/// `no-helper` runs). It once named a helper program, hence its values:
 /// unset or empty → on; set → on only when it names an existing file.
 pub fn is_available() -> bool {
     match std::env::var_os("ZIPPY_PREFLATE") {

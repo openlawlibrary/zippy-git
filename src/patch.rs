@@ -1,5 +1,4 @@
-//! Residual and layout patches (deduce.py: make_patch, apply_patch,
-//! diff_patch). Format `ZR1`: varint tags; tag = 2n copies n bytes of the
+//! Residual and layout patches. Format `ZR1`: varint tags; tag = 2n copies n bytes of the
 //! model's output, tag = 2n+1 then varint m skips n bytes of it and inserts
 //! the next m bytes of the patch.
 

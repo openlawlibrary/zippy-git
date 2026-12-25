@@ -1,4 +1,4 @@
-//! clean_filter.py: a document becomes a parts tree plus a text pointer.
+//! A document becomes a parts tree plus a text pointer.
 //! The tiers, in order: profile, deduced model, preflate corrections,
 //! closest model + residual; a zip nothing can describe is stored whole.
 
@@ -26,7 +26,7 @@ const FIT_ATTEMPTS: usize = 3;
 pub const FULL_CLEAN_ENV: &str = "ZIPPY_FULL_CLEAN";
 pub const DEDUCE_ENV: &str = "ZIPPY_DEDUCE";
 
-/// One zip entry being cleaned (clean_filter's item dict).
+/// One zip entry being cleaned.
 pub struct Item<'a> {
     pub name: String,
     pub entry: Entry,
@@ -65,7 +65,7 @@ fn need_u32(b: &[u8], off: usize) -> Result<u32> {
     read_u32(b, off).ok_or_else(|| Error("unpack_from requires a buffer of at least 4 bytes".into()))
 }
 
-/// (central directory offset, size, archive comment, base); see clean_filter.locate.
+/// (central directory offset, size, archive comment, base).
 pub fn locate(buf: &[u8]) -> Result<(u64, u64, &[u8], u64)> {
     let n = buf.len();
     if n >= 22 {
@@ -359,7 +359,7 @@ fn fit_entry(raw: &[u8], comp: &[u8], usize_: u64, flushes: &[u64], p: &Profile,
 
 pub type Assign = BTreeMap<usize, (&'static str, u8, Vec<u64>)>;
 
-/// The profile for every deflated entry (see clean_filter._choose_profile).
+/// The profile for every deflated entry.
 fn choose_profile(items: &[Item]) -> Result<(Option<&'static str>, Assign)> {
     let mut deflated: Vec<usize> = (0..items.len()).filter(|&i| items[i].deflated() && !items[i].comp.is_empty()).collect();
     if deflated.is_empty() {
@@ -664,7 +664,7 @@ fn codec_models(items: &[Item]) -> Result<(BTreeMap<usize, String>, BTreeMap<usi
     Ok((found, closest))
 }
 
-/// What the writer is handed for entry n (clean_filter.writer_part).
+/// What the writer is handed for entry n.
 pub fn writer_part<'a>(entry: &Entry, comp: &'a [u8], data: Option<&[u8]>) -> ziplayout::Part<'a> {
     if entry.is_dir {
         return (Cow::Borrowed(ziplayout::dir_data(entry.lfh.method)), 0, 0);

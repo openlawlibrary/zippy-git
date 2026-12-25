@@ -1,4 +1,4 @@
-//! block_breaks.py: reproduce deflate streams whose block boundaries are not
+//! Reproduce deflate streams whose block boundaries are not
 //! zlib's (Z_BLOCK at recorded offsets), read empty blocks, and fit breaks.
 
 use crate::profiles::{STREAM_CHUNK, Sink};

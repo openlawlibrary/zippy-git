@@ -1,5 +1,4 @@
-//! Compression profiles (compression_profiles.py) and Word's tuned zlib
-//! (msword_compressor.py): the one place a profile becomes deflate bytes.
+//! Compression profiles and Word's tuned zlib: the one place a profile becomes deflate bytes.
 //! Clean verifies with it and smudge rebuilds with it.
 //!
 //! Every generator here hands its output to a `sink` as it is produced; the

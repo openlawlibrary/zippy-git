@@ -1,4 +1,4 @@
-//! zippy_setup.py: per-repository setup on the first filter run (hooks,
+//! Per-repository setup on the first filter run (hooks,
 //! container fetch refspec), and its removal.
 
 use std::path::{Path, PathBuf};

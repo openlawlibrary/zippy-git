@@ -916,7 +916,7 @@ pub fn parse(text: &str) -> Result<Pointer> {
     Ok(Pointer { version, tree, hash, profile, entries, fallback, archive_comment, layout })
 }
 
-/// The TREE line of a pointer, without parsing the rest (parts_container.tree_of_pointer).
+/// The TREE line of a pointer, without parsing the rest.
 pub fn tree_of_pointer(data: &[u8]) -> Option<String> {
     if data.len() > crate::MAX_POINTER_BYTES || !is_pointer(data) {
         return None;

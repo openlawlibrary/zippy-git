@@ -1,7 +1,6 @@
 //! git zippy - store zip-based documents (.docx, .odt, .epub) unpacked in git
-//! and rebuild them byte-identical. The Rust port of the Python extension:
-//! the same pointers, refs, hooks and commands, in one binary that is also
-//! the clean/smudge filter (`clean %f`, `smudge %f`, `filter-process`).
+//! and rebuild them byte-identical. One binary: the command,
+//! the git hooks and the clean/smudge filter (`clean %f`, `smudge %f`, `filter-process`).
 
 // Everything the program prints goes through util::emit, which makes control
 // characters visible: names and text from a repository (file names, pointer

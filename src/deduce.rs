@@ -1,10 +1,10 @@
-//! deduce.py: work out how a deflate stream was compressed, from the stream
+//! Work out how a deflate stream was compressed, from the stream
 //! itself. A Model (engine, level, memLevel, windowBits, strategy, events)
 //! rebuilds the stream from the plain part alone.
 //!
 //! Determinism: the search order, tie-breaks and the CPython / zlib_ng
-//! buffer behaviour are the Python extension's, so both write the same
-//! pointer for the same part.
+//! buffer behaviour are part of what a pointer means: changing any of them
+//! gives the same part another pointer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -626,7 +626,7 @@ enum Outcome {
     Score(i64, Vec<(u64, String)>),
 }
 
-/// One bare model scored with every event guess (deduce.py's score()).
+/// One bare model scored with every event guess.
 fn score_bare(data: &[u8], target: &[u8], guesses: &[Vec<(u64, String)>], bare: Params) -> Outcome {
     let mut got: i64 = -1;
     let mut guess: Vec<(u64, String)> = Vec::new();

@@ -1,4 +1,4 @@
-//! other_methods.py: zip entries compressed with bzip2 (method 12) or LZMA
+//! Zip entries compressed with bzip2 (method 12) or LZMA
 //! (method 14), rebuilt from a codec model. Model names are part of the
 //! pointer format:
 //!

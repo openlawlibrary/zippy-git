@@ -1,4 +1,4 @@
-//! parts_container.py: refs/zippy/parts (published), refs/zippy/local
+//! refs/zippy/parts (published), refs/zippy/local
 //! (committed here, not published), refs/zippy/staged (cleaned, not
 //! committed); the hooks, sync, prune and verify.
 

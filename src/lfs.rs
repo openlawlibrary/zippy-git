@@ -1,4 +1,4 @@
-//! lfs_parts.py: image parts in the local Git LFS store; only the network
+//! Image parts in the local Git LFS store; only the network
 //! goes through git-lfs (`git lfs smudge`).
 
 use std::collections::{BTreeSet, HashMap};

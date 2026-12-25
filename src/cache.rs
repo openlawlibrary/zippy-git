@@ -1,5 +1,4 @@
-//! Opt-in cache of deduce results (ZIPPY_CACHE=1; not in the Python
-//! extension). A new version of a document changes one or two parts, but clean
+//! Opt-in cache of deduce results (ZIPPY_CACHE=1). A new version of a document changes one or two parts, but clean
 //! searches again for every part no profile reproduces - often unchanged
 //! images of several MB. The cache answers for a part it has seen, keyed by
 //! everything the search depends on: the compressed stream (which fixes the

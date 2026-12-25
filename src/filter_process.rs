@@ -1,4 +1,4 @@
-//! filter_process.py: the long-running filter (gitattributes(5) "Long
+//! The long-running filter (gitattributes(5) "Long
 //! Running Filter Process", version 2: clean, smudge, delay). Delayed
 //! documents are rebuilt by worker threads, each with its own repository.
 

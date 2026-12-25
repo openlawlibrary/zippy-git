@@ -1,6 +1,6 @@
 //! Python's difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
 //! over bytes, ported exactly: the layout patch is a git blob, so it must be
-//! the same bytes the Python extension writes.
+//! the same bytes on every machine.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tag {
