@@ -1,0 +1,99 @@
+# zippy-git - handoff
+
+A git extension that stores zip-based documents (.docx, .odt, .epub) **unpacked** in git and rebuilds them **byte for byte** at checkout.
+
+- Names: the project, package and repository are `zippy-git`; the binary is `git-zippy`, because git finds the command `git zippy` by that file name. Every pointer starts with `ZIPPY-POINTER git-zippy document`; changing that text changes every pointer.
+- Source: `github.com/openlawlibrary/zippy-git`, public. **Never commit** real documents or their pointers, names of private repositories, folders or documents, or security audit findings.
+- Version 0.1.0, not released yet. Pointer format 1.0.
+- The black-box tests are still in `github.com/openlawlibrary/docx-git-extension-python` (`tests/`). The Python code there is the earlier implementation: frozen, and its pointers are not read.
+
+This file is for whoever works on the code. What users need is in `docs/`; do not repeat it here.
+
+## 1. Where things are
+
+| To learn | Read |
+|---|---|
+| What it does and why | `docs/explanation/` |
+| The pointer, line by line, and its version rules | `docs/reference/pointer-format.md` |
+| Commands, settings, environment variables, refs | `docs/reference/` |
+| Which source file does what | `README.md`, "Layout", and the header of each file in `src/` |
+
+`docs/` follows Diátaxis (diataxis.fr): tutorial, how-to, reference and explanation are kept apart.
+
+## 2. Build and test
+
+Needs Rust 1.89 or newer, a C compiler and CMake.
+
+```bash
+cargo build --release
+cargo test --release
+# for the suite: a build in which tests can inject failures
+cargo build --release --features fault-injection --target-dir target-test
+```
+
+In the test repository, next to this one:
+
+```bash
+python -m pytest tests -n auto --zippy ../zippy-git/target-test/release --zippy-install=""
+```
+
+- Against a normal release build the suite skips the tests that inject failures.
+- Run it a second time with `--autocrlf true`. `--corpus <folder>` adds your own documents, which stay outside the repositories.
+- `git-zippy version` says `(test build: fault injection)` for the test build. Never ship that one.
+- Cover every change with a test.
+
+Last full results (2026-12-25, zlib-ng from Cargo): Linux 588 passed, 4 skipped, 2 expected failures; Windows 562 passed, 30 skipped, 2 expected failures; `cargo test` 18 on both.
+
+## 3. Rules that must hold
+
+- **Byte-identical checkout.** Smudge never writes a document whose SHA-256 differs from the pointer's `HASH`. The file then keeps the pointer text and is reported.
+- **Deterministic clean.** The same document gives the same pointer on every machine; otherwise `git status` shows unchanged documents as modified.
+- **Smudge never searches.** The pointer names everything needed to rebuild.
+- **The compressors are part of the format.** zlib and zlib-ng are built in; `libz-ng-sys` is pinned to `=1.1.23` because it is the release with zlib-ng 2.2.5. An upgrade that changes the output is a new pointer version, and all pointers are renormalized. Earlier commits keep their pointers, so the old library has to stay for reading.
+- **preflate-rs 0.7.6 stays in every later build**, for reading. A newer one is added next to it.
+- **Every pointer version ever released stays readable.** The golden documents in the test suite check this.
+- **Profiles are append-only** (`docs/how-to/add-a-compression-profile.md`).
+- **A push publishes parts before the branch**, and only parts of the commits being pushed. `refs/zippy/staged` and `refs/zippy/local` never leave the clone.
+- Windows is a first-class platform: paths with spaces, `core.autocrlf=true`, Git Bash and GUI clients.
+
+## 4. Decided, do not reopen without a new reason
+
+| Topic | Decision |
+|---|---|
+| Platforms | Linux x86-64 and Windows x86-64 (MSVC). Others are untested. |
+| Repositories | SHA-1 only. |
+| Partial clones, `git push --mirror` from a working clone | Refused, not supported. |
+| Log files | In the working tree, where people see them; not in `.git/`. |
+| Uninstall | Prints how to clean other repositories by hand; no list of repositories is kept. |
+| Plain documents in history | Left as they are until edited; `git zippy convert` on request. |
+| `git zippy verify REV` | Reads today's `.gitattributes`, not those of REV. |
+| Performance | No faster clean was found that keeps the pointers. The cost is the compressor search in documents no profile matches. On Windows, antivirus scanning of new files adds as much again. |
+
+## 5. Open topics
+
+Waiting for the owner:
+
+| Topic | Recommendation |
+|---|---|
+| Tests: move them here? | Yes. One change then holds code, docs and tests, and CI needs one checkout. The suite only runs `git` and `git zippy`, so it does not depend on the Python code. |
+| CI | GitHub Actions on Linux and Windows: `cargo test` and the suite. Easiest after the tests move. |
+| Binary size on Linux | 24.5 MB, 3.6 MB stripped. Ship the stripped binary and keep the symbols as a separate file, as Windows does with the `.pdb`. |
+| `tools/parity.py`, `tools/q1.py` | Remove. The first compares with Python pointers, which have another format now; the second answered a question that is settled. |
+| Message when a hook cannot find `git-zippy` | Say which program is missing and how to remove the hook, as git-lfs does. Today the hook only fails. |
+
+To do, no decision needed:
+
+- Packaging: release binaries for both platforms, so users need no compiler.
+- Profiles for Google Docs, Apple Pages, WPS and OnlyOffice: no sample documents yet. They work through the slower tiers.
+- `git zippy forget`: remove a document from history. The container's commits are cumulative, so each one since the document was added has to be rewritten, and other clones must not bring it back.
+- Clones download every version of every document. Option: fetch parts trees by id when a checkout needs them; GitHub's support for that is not checked.
+- One `git lfs smudge` process runs per missing image; a batch would be faster.
+- `refs/zippy/local` is rebuilt at each commit: about 60 ms with 5,000 unpushed versions.
+- Not tested: a CPU with AVX-512 (zlib-ng then uses other code), LFS over HTTP in the suite, and pull request merges on GitHub, which run no hooks.
+
+## 6. Working agreements
+
+- Commit or push only when the owner asks; the owner approves commit messages.
+- Before building a design, state what matters most (repository size, ease of use, speed) and compare the options against it.
+- Update this file when something is decided or done, and move finished topics out of section 5.
+- Security: do not describe weaknesses in this file, in commits or in issues. Reports are kept privately by the owner.

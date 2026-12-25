@@ -34,7 +34,9 @@ git commit -m "Add report"
 
 ## Documentation and tests
 
-The user documentation (tutorial, how-to guides, reference, explanation) and the black-box test suite live in the `docx-git-extension-python` repository, under `docs/` and `tests/`. The suite drives only `git` and `git zippy`:
+The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides, reference and explanation. Known limitations: [docs/explanation/limitations.md](docs/explanation/limitations.md).
+
+`cargo test` runs the unit tests. The black-box test suite is in the [`docx-git-extension-python`](https://github.com/openlawlibrary/docx-git-extension-python) repository, under `tests/`. It drives only `git` and `git zippy`:
 
 ```bash
 python -m pytest tests -n auto --zippy <this folder>/target/release --zippy-install=""
