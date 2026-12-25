@@ -1,0 +1,28 @@
+{
+  "comment": "The compression profiles clean tries, in ranking order. See docs/how-to/add-a-compression-profile.md before editing: the order and every value decide which pointers clean writes, and the golden pointers in the test suite pin them.",
+  "profiles": [
+    {"name": "python-docx", "engine": "zlib", "level": 6, "memlevel": 8, "wbits": 15, "strategy": 0, "flush": "none",
+     "producers": "python-docx, Python zipfile, LibreOffice, Java (POI, docx4j), JSZip, pandoc, Info-ZIP -6 text parts"},
+    {"name": "msword", "engine": "zlib", "level": 6, "memlevel": 7, "wbits": 15, "strategy": 0, "tune": [8, 4, 258, 32], "flush": "full",
+     "producers": "desktop Word: deflateTune and a full flush after every piece it writes"},
+    {"name": "aspose-ml#1", "engine": "zlib", "level": 5, "memlevel": 1, "wbits": 15, "strategy": 0, "flush": "none", "producers": "Aspose.Words"},
+    {"name": "aspose-ml#2", "engine": "zlib", "level": 5, "memlevel": 2, "wbits": 15, "strategy": 0, "flush": "none", "producers": "Aspose.Words"},
+    {"name": "aspose-ml#3", "engine": "zlib", "level": 5, "memlevel": 3, "wbits": 15, "strategy": 0, "flush": "none", "producers": "Aspose.Words"},
+    {"name": "aspose-ml#4", "engine": "zlib", "level": 5, "memlevel": 4, "wbits": 15, "strategy": 0, "flush": "none", "producers": "Aspose.Words"},
+    {"name": "aspose-ml#5", "engine": "zlib", "level": 5, "memlevel": 5, "wbits": 15, "strategy": 0, "flush": "none", "producers": "Aspose.Words"},
+    {"name": "aspose-ml#6", "engine": "zlib", "level": 5, "memlevel": 6, "wbits": 15, "strategy": 0, "flush": "none", "producers": "Aspose.Words"},
+    {"name": "aspose-ml#7", "engine": "zlib", "level": 5, "memlevel": 7, "wbits": 15, "strategy": 0, "flush": "none", "producers": "Aspose.Words"},
+    {"name": "aspose-ml#8", "engine": "zlib", "level": 5, "memlevel": 8, "wbits": 15, "strategy": 0, "flush": "none", "producers": "Aspose.Words"},
+    {"name": "aspose-ml#9", "engine": "zlib", "level": 5, "memlevel": 9, "wbits": 15, "strategy": 0, "flush": "none", "producers": "Aspose.Words"},
+    {"name": "sharepoint", "engine": "zlib", "level": 6, "memlevel": 9, "wbits": 15, "strategy": 0, "flush": "sync",
+     "producers": "parts SharePoint rewrites (sync flush before the end)"},
+    {"name": "sharepoint-fast", "engine": "zlib", "level": 1, "memlevel": 9, "wbits": 15, "strategy": 0, "flush": "sync",
+     "producers": "parts SharePoint adds (customXml/*)"},
+    {"name": "word-web", "engine": "ng", "level": 6, "memlevel": 8, "wbits": 15, "strategy": 0, "flush": "none",
+     "producers": "Word for the web (.NET 9+, zlib-ng)"},
+    {"name": "word-web-fast", "engine": "ng", "level": 1, "memlevel": 8, "wbits": 15, "strategy": 0, "flush": "none",
+     "producers": "Word for the web, fastest level"},
+    {"name": "infozip-9", "engine": "zlib", "level": 9, "memlevel": 9, "wbits": 15, "strategy": 0, "flush": "none",
+     "producers": "Info-ZIP zip -9"}
+  ]
+}
