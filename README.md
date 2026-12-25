@@ -1,0 +1,56 @@
+# zippy-git
+
+A git extension that stores zip-based documents (`.docx`, `.odt`, `.epub`) unpacked in git and rebuilds them byte for byte at checkout. One binary: it is the `git zippy` command, the clean/smudge filter and what the git hooks call.
+
+## Build
+
+Needs Rust 1.89 or newer, a C compiler and CMake. Everything else (libgit2, zlib, zlib-ng, bzip2, xz, preflate-rs) is built in and linked statically.
+
+```bash
+git clone https://github.com/openlawlibrary/zippy-git
+cd zippy-git
+cargo build --release
+cargo test --release
+```
+
+Put `target/release/git-zippy` on your `PATH`, then:
+
+```bash
+git zippy install
+git zippy env
+```
+
+Tested on Linux and on Windows (MSVC toolchain).
+
+## Use
+
+```bash
+git zippy track "*.docx" --lfs
+git add .gitattributes report.docx
+git commit -m "Add report"
+```
+
+`git zippy help` lists the commands.
+
+## Documentation and tests
+
+The user documentation (tutorial, how-to guides, reference, explanation) and the black-box test suite live in the `docx-git-extension-python` repository, under `docs/` and `tests/`. The suite drives only `git` and `git zippy`:
+
+```bash
+python -m pytest tests -n auto --zippy <this folder>/target/release --zippy-install=""
+```
+
+## Layout
+
+| Path | Holds |
+|---|---|
+| `src/clean.rs`, `src/smudge.rs`, `src/filter_process.rs` | the filters |
+| `src/pointer.rs` | the pointer format (writer and parser) |
+| `src/profiles.rs`, `src/profiles.json` | compression profiles clean chooses from |
+| `src/deduce.rs`, `src/breaks.rs`, `src/preflate.rs` | reproducing a compressor that no profile matches |
+| `src/container.rs` | parts container, hooks, `verify`, `sync`, `prune` |
+| `src/setup.rs`, `src/track.rs`, `src/main.rs` | set-up, `.gitattributes`, the command line |
+
+## License
+
+Apache-2.0, see `LICENSE`. The binary links libgit2 (GPLv2 with linking exception), zlib, zlib-ng, bzip2, xz and preflate-rs; their licences apply to those parts.

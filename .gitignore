@@ -1,0 +1,29 @@
+# Build output
+/target/
+/target-*/
+*.pdb
+**/*.rs.bk
+
+# Python helper scripts (tools/)
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Logs of the git zippy filters
+zippy_*.log
+
+# Local settings and secrets
+.env
+.env.*
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Local development report, not for publication
+/REPORT.md
