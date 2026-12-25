@@ -53,6 +53,37 @@ In a fresh clone, smudge downloads images as documents are checked out. To get e
 git lfs fetch --all origin
 ```
 
+## Fix a missing login
+
+An LFS server has its own login, even if you push and fetch over SSH, and git saves it per computer. Without one, documents with images hold their pointer text after a checkout, clone or pull:
+
+```
+[zippy] 1 document(s) could not be rebuilt; they hold their pointer text for now:
+[zippy]     report.docx: git-lfs has no login for the LFS server (Git credentials for https://lfs.example.com/your-org/your-repo not found)
+[zippy]   Logins are saved per computer. To sign in and download the images: git lfs fetch --all origin
+[zippy]   Fix the cause (often: fetch, or go online for LFS), then run: git zippy checkout
+```
+
+1. Check that git keeps logins on this computer. If this prints nothing, set up a [credential helper](https://git-scm.com/docs/gitcredentials) first:
+
+   ```bash
+   git config --get-all credential.helper
+   ```
+
+2. Download the images. git asks for the user name and password (often an access token), and the credential helper keeps them:
+
+   ```bash
+   git lfs fetch --all origin
+   ```
+
+   If your LFS server has its own instructions for saving a login, follow those instead.
+
+3. Rebuild the documents:
+
+   ```bash
+   git zippy checkout
+   ```
+
 ## Related
 
 - [`zippy-lfs`](../reference/gitattributes.md#zippy-lfs) in the attribute reference.

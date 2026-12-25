@@ -36,7 +36,7 @@ Only parts listed in `zippy-lfs` go to LFS, matched by name. A huge XML part, su
 
 One filter process serves a whole git command, and handles documents one at a time. Checking a document out is cheap; adding one costs more, because clean has to work out how each part was compressed, and most when no profile fits and it has to search. A first `git add` of tens of thousands of documents takes minutes. Checkout can rebuild documents in parallel (`ZIPPY_JOBS`), which is off by default.
 
-LFS parts missing from the local store are fetched with one `git lfs smudge` process each.
+LFS parts missing from the local store are fetched with one `git lfs smudge` process each. The first one runs alone: if git-lfs has no login for the server, the others are not started.
 
 ## Platforms and formats
 

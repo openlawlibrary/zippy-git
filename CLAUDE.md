@@ -89,7 +89,7 @@ To do, no decision needed:
 - Clones download every version of every document. Option: fetch parts trees by id when a checkout needs them; GitHub's support for that is not checked.
 - One `git lfs smudge` process runs per missing image; a batch would be faster.
 - `refs/zippy/local` is rebuilt at each commit: about 60 ms with 5,000 unpushed versions.
-- Not tested: a CPU with AVX-512 (zlib-ng then uses other code), LFS over HTTP in the suite, and pull request merges on GitHub, which run no hooks.
+- Not tested: a CPU with AVX-512 (zlib-ng then uses other code), uploads to an LFS server over HTTP, and pull request merges on GitHub, which run no hooks.
 
 ## 6. Working agreements
 

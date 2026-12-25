@@ -415,6 +415,9 @@ pub fn failure_report(failures: &[(String, String)]) -> String {
     if failures.iter().any(|(_, e)| e.contains(pointer::OTHER_FORMAT)) {
         lines.push(format!("[zippy]   {}", pointer::OTHER_FORMAT_HINT));
     }
+    if failures.iter().any(|(_, e)| e.contains(lfs::NO_LOGIN)) {
+        lines.push("[zippy]   Logins are saved per computer. To sign in and download the images: git lfs fetch --all origin".into());
+    }
     lines.push("[zippy]   Fix the cause (often: fetch, or go online for LFS), then run: git zippy checkout".into());
     lines.join("\n") + "\n"
 }

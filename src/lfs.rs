@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use crate::util::{Error, Result, sha256_hex};
 use crate::{debug, info, warning};
@@ -227,11 +228,107 @@ mod credential_tests {
     }
 }
 
+/// Starts the message for an LFS server that git-lfs has no login for;
+/// `smudge::failure_report` adds what to do about it.
+pub const NO_LOGIN: &str = "git-lfs has no login for the LFS server";
+
+/// What this git command knows about the LFS server's login.
+enum Login {
+    Unknown,
+    /// a fetch got an answer other than "no login"
+    Asked,
+    /// the message every later fetch gets
+    Missing(String),
+}
+
+static LOGIN: Mutex<Login> = Mutex::new(Login::Unknown);
+
+/// The first object of a git command is fetched alone. If git-lfs has no
+/// login, no other object is asked for: each would fail the same way, or
+/// prompt for a user name at the same time as the others.
+fn fetch(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
+    let mut login = LOGIN.lock().unwrap_or_else(|e| e.into_inner());
+    match &*login {
+        Login::Missing(e) => return Err(Error(e.clone())),
+        Login::Asked => {
+            drop(login);
+            let r = fetch_retrying(workdir, oid, size);
+            if let Err(e) = &r
+                && e.0.starts_with(NO_LOGIN)
+            {
+                *LOGIN.lock().unwrap_or_else(|e| e.into_inner()) = Login::Missing(e.0.clone());
+            }
+            r
+        }
+        Login::Unknown => {
+            let r = fetch_retrying(workdir, oid, size);
+            *login = match &r {
+                Err(e) if e.0.starts_with(NO_LOGIN) => Login::Missing(e.0.clone()),
+                _ => Login::Asked,
+            };
+            r
+        }
+    }
+}
+
+/// The error for a failed `git lfs smudge`, on one line. git-lfs prints
+/// "Downloading ..." first and the reason later, behind the object's name.
+fn smudge_error(oid: &str, stderr: &str) -> String {
+    let text = without_credentials(stderr.trim());
+    let named = format!("({oid}): ");
+    let reason = match text.lines().find_map(|l| l.split_once(named.as_str())) {
+        Some((_, r)) => r.trim().to_string(),
+        // git-lfs failed before it asked for the object: all it said
+        None => text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("Downloading "))
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    let reason = if reason.is_empty() { "git-lfs gave no reason" } else { &reason };
+    let reason = reason.strip_prefix("batch response: ").unwrap_or(reason);
+    if (reason.contains("Git credentials for ") && reason.contains("not found")) || reason.contains("Authentication required") {
+        return format!("{NO_LOGIN} ({})", reason.trim_end_matches('.'));
+    }
+    format!("git lfs smudge failed for {oid}: {reason}")
+}
+
+#[cfg(test)]
+mod smudge_error_tests {
+    use super::{NO_LOGIN, smudge_error};
+
+    fn git_lfs_says(reason: &str) -> String {
+        let oid = "7".repeat(64);
+        smudge_error(&oid, &format!(
+            "Downloading <unknown file> (5 B)\nError downloading object: <unknown file> (7777777): Smudge error: \
+             Error downloading <unknown file> ({oid}): {reason}\n\nErrors logged to /r/.git/lfs/logs/1.log\n"))
+    }
+
+    #[test]
+    fn the_reason_is_shown_not_the_progress_line() {
+        assert_eq!(git_lfs_says("batch response: no access"), format!("git lfs smudge failed for {}: no access", "7".repeat(64)));
+        assert!(smudge_error("ab", "Downloading x (5 B)\nfatal: broken\n").ends_with("ab: fatal: broken"));
+        assert!(smudge_error("ab", "Downloading x (5 B)\n").ends_with("git-lfs gave no reason"));
+        // `fetch_retrying` looks for both words, which git-lfs prints on two lines
+        assert!(smudge_error("ab", "Permission denied\nerror processing config file\n")
+            .ends_with("ab: Permission denied error processing config file"));
+    }
+
+    #[test]
+    fn a_missing_login_is_recognised() {
+        let e = git_lfs_says("batch response: Git credentials for https://ana:s3cret@lfs.example/o/r not found.");
+        assert_eq!(e, format!("{NO_LOGIN} (Git credentials for https://lfs.example/o/r not found)"));
+        assert!(git_lfs_says("Authentication required: https://lfs.example/o/r").starts_with(NO_LOGIN));
+        assert!(!git_lfs_says("dial tcp: lookup lfs.example: no such host").starts_with(NO_LOGIN));
+    }
+}
+
 /// Several git-lfs processes run at once, and git-lfs writes to .git/config
 /// (the access mode it found for the server). On Windows a process reading
 /// the file at that moment is refused ("Permission denied ... error
 /// processing config file"): that fetch is tried again.
-fn fetch(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
+fn fetch_retrying(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
     let mut tries = 0;
     loop {
         match fetch_once(workdir, oid, size) {
@@ -283,10 +380,9 @@ fn fetch_once(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
     out.stderr = errors.join().unwrap_or_default();
     let _ = writer.join();
     if !out.status.success() {
-        return Err(Error(format!(
-            "git lfs smudge failed for {oid}: {}",
-            without_credentials(String::from_utf8_lossy(&out.stderr).trim())
-        )));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        debug!("LFS: git lfs smudge failed for {oid}: {}", without_credentials(stderr.trim()));
+        return Err(Error(smudge_error(oid, &stderr)));
     }
     if out.stdout.len() as u64 != size || sha256_hex(&out.stdout) != oid {
         let hint = if std::env::var_os("GIT_LFS_SKIP_SMUDGE").is_some() {
