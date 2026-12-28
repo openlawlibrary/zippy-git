@@ -1,7 +1,7 @@
 //! `git zippy track`, `untrack` and `checkout`.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::util::{Error, Result};
@@ -282,6 +282,37 @@ fn split0(b: &[u8]) -> Vec<String> {
     b.split(|&c| c == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect()
 }
 
+/// Sizes of files as their folder lists them, without opening one: on
+/// Windows the first open of a file written a moment ago can take 16 ms,
+/// which is minutes after a checkout of 20,000 documents.
+#[derive(Default)]
+struct Sizes {
+    folders: std::collections::HashMap<PathBuf, std::collections::HashMap<std::ffi::OsString, u64>>,
+}
+
+impl Sizes {
+    /// None when the listing does not say: a missing file, a link, or a name
+    /// the file system spells differently.
+    fn of(&mut self, file: &Path) -> Option<u64> {
+        let folder = file.parent()?;
+        if !self.folders.contains_key(folder) {
+            let listed = std::fs::read_dir(folder)
+                .map(|d| {
+                    d.flatten()
+                        .filter_map(|e| {
+                            // the entry's own data; for a link not its target's
+                            let m = e.metadata().ok()?;
+                            m.is_file().then(|| (e.file_name(), m.len()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.folders.insert(folder.to_path_buf(), listed);
+        }
+        self.folders[folder].get(file.file_name()?).copied()
+    }
+}
+
 /// Paths (from the top) of zippy files whose working copy is the index's
 /// pointer, byte for byte.
 pub fn pointer_files(top: &Path, pathspecs: &[String], cwd: Option<&Path>) -> Result<Vec<String>> {
@@ -306,8 +337,23 @@ pub fn pointer_files(top: &Path, pathspecs: &[String], cwd: Option<&Path>) -> Re
     }
     let attrs = split0(&git_bytes(top, &["check-attr", "-z", "--stdin", "filter"], Some(&input))?);
     let zippy: Vec<&String> = attrs.chunks(3).filter(|c| c.len() == 3 && c[2] == "zippy").map(|c| &c[0]).collect();
+    let by_path: std::collections::HashMap<&str, &String> = staged.iter().map(|(p, o)| (p.as_str(), o)).collect();
+    // A file that is the index's pointer has the pointer's size. Only when
+    // both sizes are known and differ is the file left unopened.
+    let repo = crate::filter_process::discover().or_else(|_| Ok::<_, Error>(git2::Repository::open(top)?)).ok();
+    let odb = repo.as_ref().and_then(|r| r.odb().ok());
+    let pointer_size = |path: &str| {
+        let oid = git2::Oid::from_str(by_path.get(path)?).ok()?;
+        Some(odb.as_ref()?.read_header(oid).ok()?.0 as u64)
+    };
+    let mut sizes = Sizes::default();
     let mut candidates = Vec::new();
     for path in zippy {
+        if let (Some(here), Some(pointer)) = (sizes.of(&top.join(path)), pointer_size(path))
+            && here != pointer
+        {
+            continue;
+        }
         if let Ok(mut f) = std::fs::File::open(top.join(path)) {
             use std::io::Read;
             let mut head = [0u8; 13];
@@ -321,7 +367,6 @@ pub fn pointer_files(top: &Path, pathspecs: &[String], cwd: Option<&Path>) -> Re
     }
     // Hashed here, not with `git hash-object --stdin-paths`: that reads one
     // path per line, and a file name may hold a newline.
-    let by_path: std::collections::HashMap<&str, &String> = staged.iter().map(|(p, o)| (p.as_str(), o)).collect();
     let mut out = Vec::new();
     for p in candidates {
         let Ok(data) = std::fs::read(top.join(&p)) else { continue };
@@ -400,4 +445,26 @@ pub fn with_zippy_filter(repo: &Path, listed: &[u8]) -> Vec<std::ffi::OsString> 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::Sizes;
+
+    #[test]
+    fn sizes_come_from_the_listing_and_doubt_gives_none() {
+        let d = std::env::temp_dir().join(format!("zippy-sizes-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("folder.docx")).unwrap();
+        std::fs::write(d.join("a b.docx"), b"12345").unwrap();
+        std::fs::write(d.join("empty.docx"), b"").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("a b.docx", d.join("link.docx")).unwrap();
+        let mut s = Sizes::default();
+        assert_eq!(s.of(&d.join("a b.docx")), Some(5));
+        assert_eq!(s.of(&d.join("empty.docx")), Some(0));
+        for unknown in ["link.docx", "missing.docx", "folder.docx", "no/such.docx"] {
+            assert_eq!(s.of(&d.join(unknown)), None, "{unknown}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
