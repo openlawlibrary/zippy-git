@@ -65,8 +65,16 @@ struct ZngStream {
 extern crate libz_sys;
 unsafe extern "C" {
     fn zlibVersion() -> *const c_char;
-    fn deflateInit2_(s: *mut ZStream, level: c_int, method: c_int, wbits: c_int, mem: c_int,
-                     strategy: c_int, version: *const c_char, size: c_int) -> c_int;
+    fn deflateInit2_(
+        s: *mut ZStream,
+        level: c_int,
+        method: c_int,
+        wbits: c_int,
+        mem: c_int,
+        strategy: c_int,
+        version: *const c_char,
+        size: c_int,
+    ) -> c_int;
     fn deflate(s: *mut ZStream, flush: c_int) -> c_int;
     fn deflateEnd(s: *mut ZStream) -> c_int;
     fn deflateCopy(dest: *mut ZStream, src: *mut ZStream) -> c_int;
@@ -82,8 +90,7 @@ unsafe extern "C" {
 extern crate libz_ng_sys;
 unsafe extern "C" {
     fn zlibng_version() -> *const c_char;
-    fn zng_deflateInit2(s: *mut ZngStream, level: i32, method: i32, wbits: i32, mem: i32,
-                        strategy: i32) -> i32;
+    fn zng_deflateInit2(s: *mut ZngStream, level: i32, method: i32, wbits: i32, mem: i32, strategy: i32) -> i32;
     fn zng_deflate(s: *mut ZngStream, flush: i32) -> i32;
     fn zng_deflateEnd(s: *mut ZngStream) -> i32;
     fn zng_deflateCopy(dest: *mut ZngStream, src: *mut ZngStream) -> i32;
@@ -136,9 +143,25 @@ enum Sched {
     Fixed64K,
 }
 
-const CPYTHON_BLOCKS: [usize; 17] = [32 << 10, 64 << 10, 256 << 10, 1 << 20, 4 << 20, 8 << 20, 16 << 20, 16 << 20,
-                                     32 << 20, 32 << 20, 32 << 20, 32 << 20, 64 << 20, 64 << 20, 128 << 20,
-                                     128 << 20, 256 << 20];
+const CPYTHON_BLOCKS: [usize; 17] = [
+    32 << 10,
+    64 << 10,
+    256 << 10,
+    1 << 20,
+    4 << 20,
+    8 << 20,
+    16 << 20,
+    16 << 20,
+    32 << 20,
+    32 << 20,
+    32 << 20,
+    32 << 20,
+    64 << 20,
+    64 << 20,
+    128 << 20,
+    128 << 20,
+    256 << 20,
+];
 
 impl Sched {
     /// avail_out for the `i`-th deflate() call of one compress()/flush().
@@ -161,11 +184,21 @@ impl Deflater {
             Engine::Zlib => {
                 let mut z: Box<ZStream> = zeroed();
                 let rc = unsafe {
-                    deflateInit2_(&mut *z, level, Z_DEFLATED, -wbits, memlevel, strategy, zlibVersion(),
-                                  std::mem::size_of::<ZStream>() as c_int)
+                    deflateInit2_(
+                        &mut *z,
+                        level,
+                        Z_DEFLATED,
+                        -wbits,
+                        memlevel,
+                        strategy,
+                        zlibVersion(),
+                        std::mem::size_of::<ZStream>() as c_int,
+                    )
                 };
                 if rc != Z_OK {
-                    return Err(Error(format!("deflateInit2 failed: {rc} (level {level}, windowBits -{wbits}, memLevel {memlevel}, strategy {strategy})")));
+                    return Err(Error(format!(
+                        "deflateInit2 failed: {rc} (level {level}, windowBits -{wbits}, memLevel {memlevel}, strategy {strategy})"
+                    )));
                 }
                 Stream::Zlib(z)
             }

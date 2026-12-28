@@ -110,7 +110,8 @@ fn which(name: &str) -> bool {
     let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
     let exts: Vec<String> = pathext.split(';').filter(|e| !e.is_empty()).map(|e| e.to_ascii_lowercase()).collect();
     let has_ext = |p: &Path| {
-        p.extension().is_some_and(|e| exts.iter().any(|x| x.trim_start_matches('.') == e.to_string_lossy().to_ascii_lowercase()))
+        p.extension()
+            .is_some_and(|e| exts.iter().any(|x| x.trim_start_matches('.') == e.to_string_lossy().to_ascii_lowercase()))
     };
     let ok = |p: &Path| {
         if has_ext(p) && p.is_file() {
@@ -296,7 +297,11 @@ fn staged_documents(repo: &Path) -> std::collections::HashMap<String, String> {
 
 /// The profiles clean tries, as a pointer writes them, with their names.
 fn profiles_cmd() -> i32 {
-    println!("pointer format {} (reads {}.0 and later)", pointer::format_version(pointer::VERSION), pointer::OLDEST_MAJOR);
+    println!(
+        "pointer format {} (reads {}.0 and later)",
+        pointer::format_version(pointer::VERSION),
+        pointer::OLDEST_MAJOR
+    );
     println!("PROFILE / profile= is <engine>-<level>-<memLevel>-<windowBits>-<strategy>[+tune<a.b.c.d>][+sync|+full]");
     println!();
     for p in profiles::table() {
@@ -309,7 +314,11 @@ fn profiles_cmd() -> i32 {
 
 fn env_cmd() -> i32 {
     println!("git-zippy {VERSION}   binary {}", setup::exe().display());
-    println!("pointers    writes {}, reads {}.0 and later", pointer::format_version(pointer::VERSION), pointer::OLDEST_MAJOR);
+    println!(
+        "pointers    writes {}, reads {}.0 and later",
+        pointer::format_version(pointer::VERSION),
+        pointer::OLDEST_MAJOR
+    );
     println!("zlib        {} ({})", zlib::zlib_version(), "built in");
     println!("zlib-ng     {} (built in)", zlib::zlib_ng_version());
     if preflate::is_available() {
@@ -341,7 +350,11 @@ fn env_cmd() -> i32 {
         if bad.is_empty() {
             println!("attributes  {pattern}: ok");
         } else {
-            println!("attributes  {pattern}: missing {} - fix with: git zippy track {}", bad.join(" "), util::sh_quote(pattern));
+            println!(
+                "attributes  {pattern}: missing {} - fix with: git zippy track {}",
+                bad.join(" "),
+                util::sh_quote(pattern)
+            );
         }
     }
     let hdir = setup::hooks_dir(&repo);
@@ -409,7 +422,13 @@ fn checkout_cmd(args: &[String]) -> i32 {
     let status = track::checkout(&repo, &found).unwrap_or(1);
     let left = track::pointer_files(&repo, &found, None).unwrap_or_default();
     println!("restored {} of {} document(s)", found.len() - left.len(), found.len());
-    if status != 0 { status } else if left.is_empty() { 0 } else { 1 }
+    if status != 0 {
+        status
+    } else if left.is_empty() {
+        0
+    } else {
+        1
+    }
 }
 
 fn worktree_pointers() -> i32 {
@@ -419,7 +438,10 @@ fn worktree_pointers() -> i32 {
         println!("POINTER TEXT  {}", util::q(p));
     }
     if !found.is_empty() {
-        println!("{} document(s) in the working tree hold pointer text; restore them with: git zippy checkout", found.len());
+        println!(
+            "{} document(s) in the working tree hold pointer text; restore them with: git zippy checkout",
+            found.len()
+        );
         return 1;
     }
     0
@@ -439,7 +461,10 @@ fn track_cmd(args: &[String]) -> i32 {
     };
     if patterns.is_empty() {
         let lines = track::zippy_lines(&repo);
-        println!("{}", if lines.is_empty() { "Nothing is tracked by git zippy (.gitattributes)" } else { "Tracked by git zippy:" });
+        println!(
+            "{}",
+            if lines.is_empty() { "Nothing is tracked by git zippy (.gitattributes)" } else { "Tracked by git zippy:" }
+        );
         for (_, line) in lines {
             let bad = track::problems(&line);
             let note = if bad.is_empty() { String::new() } else { format!("    <- missing {}", bad.join(" ")) };
@@ -673,7 +698,10 @@ fn main() {
         "checkout" => checkout_cmd(&args),
         "convert" => convert_cmd(&args),
         "version" | "--version" => {
-            println!("git-zippy {VERSION}{}", if cfg!(feature = "fault-injection") { " (test build: fault injection)" } else { "" });
+            println!(
+                "git-zippy {VERSION}{}",
+                if cfg!(feature = "fault-injection") { " (test build: fault injection)" } else { "" }
+            );
             0
         }
         "verify" | "sync" | "prune" | "hook" => match repo_cmd(&cmd, &args) {

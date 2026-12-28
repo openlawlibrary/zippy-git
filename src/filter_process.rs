@@ -72,7 +72,9 @@ impl<R: Read> PktReader<R> {
         let mut out = Vec::new();
         loop {
             match self.packet()? {
-                Pkt::Eof => return if out.is_empty() { Ok(None) } else { Err(Error("unexpected end of input".into())) },
+                Pkt::Eof => {
+                    return if out.is_empty() { Ok(None) } else { Err(Error("unexpected end of input".into())) };
+                }
                 Pkt::Flush => return Ok(Some(out)),
                 // A file name need not be UTF-8; the name is used for messages
                 // and attribute and index lookups, never to open the file.
@@ -240,8 +242,15 @@ fn parts_size(repo: &Repository, odb: &git2::Odb, tree: &git2::Tree, limit: u64)
 /// `known`: sizes of the blobs and of the subtrees walked to their end. A
 /// tree that lists one subtree many times costs one walk (a quarter of a
 /// million object reads took over a minute on Windows).
-fn parts_size_at(repo: &Repository, odb: &git2::Odb, tree: &git2::Tree, limit: u64, depth: usize,
-                 left: &mut usize, known: &mut HashMap<git2::Oid, u64>) -> Result<u64> {
+fn parts_size_at(
+    repo: &Repository,
+    odb: &git2::Odb,
+    tree: &git2::Tree,
+    limit: u64,
+    depth: usize,
+    left: &mut usize,
+    known: &mut HashMap<git2::Oid, u64>,
+) -> Result<u64> {
     // no parts tree is this deep or has this many entries; the rebuild itself
     // decides what to do with one that is
     if depth > crate::util::MAX_NAME_DEPTH + 4 {
@@ -363,12 +372,12 @@ impl<R: Read, W: Write> Filter<R, W> {
         if let Ok(mut idx) = self.repo.index() {
             let _ = idx.read(false);
         }
-        let cleaned = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            clean::clean_bytes(&self.repo, path, data)
-        })) {
-            Ok(r) => r,
-            Err(_) => Err(clean::CleanError::Failed(Error("internal error while cleaning (see above)".into()))),
-        };
+        let cleaned =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| clean::clean_bytes(&self.repo, path, data)))
+            {
+                Ok(r) => r,
+                Err(_) => Err(clean::CleanError::Failed(Error("internal error while cleaning (see above)".into()))),
+            };
         match cleaned {
             Ok(out) => self.success(&out),
             Err(e) => {
@@ -403,7 +412,12 @@ impl<R: Read, W: Write> Filter<R, W> {
             if self.pool.is_none() {
                 self.pool = Some(Pool::new(self.jobs, Arc::clone(&self.results), self.repo.path().to_path_buf()));
             }
-            self.pool.as_ref().unwrap().jobs.send((path.to_string(), data.clone())).map_err(|_| Error("smudge threads are gone".into()))?;
+            self.pool
+                .as_ref()
+                .unwrap()
+                .jobs
+                .send((path.to_string(), data.clone()))
+                .map_err(|_| Error("smudge threads are gone".into()))?;
             self.delayed.insert(path.to_string(), ());
             self.pending_bytes += 2 * data.len() as i64;
             self.pointers.insert(path.to_string(), data);
@@ -482,9 +496,16 @@ impl<R: Read, W: Write> Filter<R, W> {
 fn sweep_spills(git_dir: &std::path::Path) -> PathBuf {
     if let Ok(list) = std::fs::read_dir(git_dir) {
         for e in list.flatten() {
-            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok())
+            let old = e
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
                 .is_some_and(|age| age.as_secs() > 24 * 3600);
-            if old && e.file_name().to_string_lossy().starts_with("zippy-delayed-") && e.file_type().is_ok_and(|t| t.is_dir()) {
+            if old
+                && e.file_name().to_string_lossy().starts_with("zippy-delayed-")
+                && e.file_type().is_ok_and(|t| t.is_dir())
+            {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }

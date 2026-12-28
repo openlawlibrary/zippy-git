@@ -106,7 +106,6 @@ pub fn put(key: &str, r: &Deduced) {
     }
 }
 
-
 // --- pointers this clone has seen rebuild their document ----------------------------
 //
 // Clean keeps the index's pointer for a document whose sha256 the pointer
@@ -130,7 +129,9 @@ fn with_seen<T>(repo: &git2::Repository, f: impl FnOnce(&Path, &mut Seen) -> T) 
     let file = repo.commondir().join("zippy").join("verified");
     let mut g = SEEN.lock().unwrap();
     if g.as_ref().is_none_or(|(p, _)| *p != file) {
-        let set = std::fs::read(&file).map(|d| d.chunks_exact(20).map(|c| c.try_into().unwrap()).collect()).unwrap_or_default();
+        let set = std::fs::read(&file)
+            .map(|d| d.chunks_exact(20).map(|c| c.try_into().unwrap()).collect())
+            .unwrap_or_default();
         *g = Some((file.clone(), set));
     }
     f(&file, &mut g.as_mut().unwrap().1)
@@ -150,7 +151,11 @@ pub fn mark_verified(repo: &git2::Repository, pointer_blob: git2::Oid) {
         let fresh = std::fs::metadata(file).is_ok_and(|m| m.len() > VERIFIED_MAX || m.len() % 20 != 0);
         let mut o = std::fs::OpenOptions::new();
         o.create(true);
-        if fresh { o.write(true).truncate(true) } else { o.append(true) };
+        if fresh {
+            o.write(true).truncate(true)
+        } else {
+            o.append(true)
+        };
         if let Ok(mut f) = o.open(file) {
             let _ = f.write_all(&id(pointer_blob));
         }

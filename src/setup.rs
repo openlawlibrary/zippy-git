@@ -30,7 +30,8 @@ pub fn sh_quote(s: &str) -> String {
 }
 
 pub fn exe() -> PathBuf {
-    let p = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()).unwrap_or_else(|| PathBuf::from("git-zippy"));
+    let p =
+        std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()).unwrap_or_else(|| PathBuf::from("git-zippy"));
     shell_path(p)
 }
 
@@ -40,9 +41,10 @@ pub fn exe() -> PathBuf {
 #[cfg(windows)]
 pub fn shell_path(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
-    let s = s.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{r}")).unwrap_or_else(|| {
-        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
-    });
+    let s = s
+        .strip_prefix(r"\\?\UNC\")
+        .map(|r| format!(r"\\{r}"))
+        .unwrap_or_else(|| s.strip_prefix(r"\\?\").unwrap_or(&s).to_string());
     PathBuf::from(s.replace('\\', "/"))
 }
 
@@ -102,7 +104,9 @@ pub fn install_hooks(repo_dir: &Path, force: bool) -> Vec<(String, String)> {
     let Some(hdir) = hooks_dir(repo_dir) else {
         return HOOK_NAMES
             .iter()
-            .map(|n| (n.to_string(), "skipped: core.hooksPath is set; add the git zippy hooks there by hand".to_string()))
+            .map(|n| {
+                (n.to_string(), "skipped: core.hooksPath is set; add the git zippy hooks there by hand".to_string())
+            })
             .collect();
     };
     let _ = std::fs::create_dir_all(&hdir);
@@ -118,7 +122,11 @@ pub fn install_hooks(repo_dir: &Path, force: bool) -> Vec<(String, String)> {
         if kind == "foreign" && !force {
             result.push((
                 name.to_string(),
-                format!("left alone: {} is not git-zippy's; add this line to it: {}", path.display(), hook_command(name)),
+                format!(
+                    "left alone: {} is not git-zippy's; add this line to it: {}",
+                    path.display(),
+                    hook_command(name)
+                ),
             ));
             continue;
         }
@@ -160,7 +168,8 @@ pub fn add_refspecs(repo_dir: &Path) -> usize {
         }
         // git logs the moves of this ref only once its log file exists
         // (container::fold_tracking reads it)
-        let (ok, log) = git_in(repo_dir, &["rev-parse", "--git-path", &format!("logs/refs/zippy-remotes/{remote}/parts")]);
+        let (ok, log) =
+            git_in(repo_dir, &["rev-parse", "--git-path", &format!("logs/refs/zippy-remotes/{remote}/parts")]);
         let log = repo_dir.join(log.trim());
         if ok && !log.exists() && !remote.contains("..") {
             let _ = std::fs::create_dir_all(log.parent().unwrap_or(repo_dir))
@@ -312,7 +321,12 @@ pub fn ensure_repo(repo_dir: &Path) {
     let report = setup_repo(repo_dir, false);
     let notes: Vec<String> = report
         .iter()
-        .filter(|(_, v)| !(v.starts_with("installed") || v.starts_with("updated") || v.starts_with("replaced") || v.starts_with("0 ")))
+        .filter(|(_, v)| {
+            !(v.starts_with("installed")
+                || v.starts_with("updated")
+                || v.starts_with("replaced")
+                || v.starts_with("0 "))
+        })
         .map(|(k, v)| format!("\n[zippy]   {k}: {v}"))
         .collect();
     eprintln!("[zippy] set up this repository (hooks, container fetch){}", notes.concat());
@@ -338,17 +352,18 @@ pub fn remove_repo(repo_dir: &Path) -> Vec<(String, String)> {
         }
     }
     for remote in git_in(repo_dir, &["remote"]).1.split_whitespace() {
-        git_in(repo_dir, &["config", "--fixed-value", "--unset-all", &format!("remote.{remote}.fetch"), &refspec(remote)]);
+        git_in(
+            repo_dir,
+            &["config", "--fixed-value", "--unset-all", &format!("remote.{remote}.fetch"), &refspec(remote)],
+        );
     }
     git_in(repo_dir, &["config", "--unset", "zippy.setup"]);
     git_in(repo_dir, &["config", "--unset", "zippy.exe"]);
     git_in(repo_dir, &["config", "--unset", "zippy.hooks"]);
     result.push(("refspecs".into(), "removed".into()));
     // transfer.hideRefs stays: the refs below stay too, and stay private
-    let held: Vec<&str> = HIDDEN
-        .into_iter()
-        .filter(|r| git_in(repo_dir, &["rev-parse", "--verify", "--quiet", r]).0)
-        .collect();
+    let held: Vec<&str> =
+        HIDDEN.into_iter().filter(|r| git_in(repo_dir, &["rev-parse", "--verify", "--quiet", r]).0).collect();
     if removed_ours && !held.is_empty() {
         result.push((
             "unpushed".into(),

@@ -12,8 +12,8 @@ use crate::deduce::{self, Model, Params};
 use crate::pointer::{self, BREAK_BLOCK, BREAK_FULL, BREAK_NONE, Entry, Policy};
 use crate::profiles::{self, Flush, Profile, Shape};
 use crate::util::{Error, Result, decode_zip_name, read_u16, read_u32, read_u64, sha256_hex};
-use crate::zlib::crc32_of;
 use crate::ziplayout::{self, METHOD_DEFLATE, METHOD_STORE, SIG_CFH, SIG_DD, SIG_EOCD, SIG_LFH};
+use crate::zlib::crc32_of;
 use crate::{breaks, debug, info, lfs, othermethods, preflate, warning};
 
 const GPF_ENCRYPTED: u16 = 0x0001;
@@ -207,11 +207,24 @@ pub fn read_entries(buf: &[u8], cd_off: u64, cd_size: u64, base: u64) -> Result<
             name: name.clone(),
             name_raw: name_raw.to_vec(),
             is_dir,
-            lfh: pointer::Lfh { version_needed: ver, flags: gpf, method, dos_time: dtime, dos_date: ddate,
-                                extra: extra_lfh.to_vec() },
-            cd: pointer::Cd { version_made_by: made, version_needed: cd_ver, dos_time: cd_time, dos_date: cd_date,
-                              internal_attr: iattr, external_attr: eattr, extra: extra_cd.to_vec(),
-                              comment: comment.to_vec() },
+            lfh: pointer::Lfh {
+                version_needed: ver,
+                flags: gpf,
+                method,
+                dos_time: dtime,
+                dos_date: ddate,
+                extra: extra_lfh.to_vec(),
+            },
+            cd: pointer::Cd {
+                version_made_by: made,
+                version_needed: cd_ver,
+                dos_time: cd_time,
+                dos_date: cd_date,
+                internal_attr: iattr,
+                external_attr: eattr,
+                extra: extra_cd.to_vec(),
+                comment: comment.to_vec(),
+            },
             policy: Policy { use_data_descriptor: use_dd, dd_has_signature: dd_has_sig, ..Default::default() },
         };
         let d = data_off as usize;
@@ -269,10 +282,13 @@ fn unpack_one<'a>(it: &Item<'a>, left: u64) -> Option<Result<Cow<'a, [u8]>>> {
     if it.flags & GPF_ENCRYPTED != 0 {
         return Some(Err(Error("it is encrypted".into())));
     }
-    let over = || Error(format!(
-        "it would unpack past the limit of {} MiB per document ({})",
-        crate::util::max_unpacked() >> 20, crate::util::MAX_UNPACKED_ENV
-    ));
+    let over = || {
+        Error(format!(
+            "it would unpack past the limit of {} MiB per document ({})",
+            crate::util::max_unpacked() >> 20,
+            crate::util::MAX_UNPACKED_ENV
+        ))
+    };
     if it.method != METHOD_STORE && !it.comp.is_empty() && it.usize_ > left {
         return Some(Err(over()));
     }
@@ -340,7 +356,14 @@ fn stream_shape(comp: &[u8], empty: bool, flushes: &[u64]) -> Shape {
 
 type Fit = (u8, Vec<u64>);
 
-fn fit_entry(raw: &[u8], comp: &[u8], usize_: u64, flushes: &[u64], p: &Profile, allow_fit: bool) -> Result<Option<Fit>> {
+fn fit_entry(
+    raw: &[u8],
+    comp: &[u8],
+    usize_: u64,
+    flushes: &[u64],
+    p: &Profile,
+    allow_fit: bool,
+) -> Result<Option<Fit>> {
     if p.flush == Flush::Full {
         let kind = if flushes.is_empty() { BREAK_NONE } else { BREAK_FULL };
         if profiles::entry_matches(raw, comp, p, kind, flushes)? {
@@ -361,7 +384,8 @@ pub type Assign = BTreeMap<usize, (&'static str, u8, Vec<u64>)>;
 
 /// The profile for every deflated entry.
 fn choose_profile(items: &[Item]) -> Result<(Option<&'static str>, Assign)> {
-    let mut deflated: Vec<usize> = (0..items.len()).filter(|&i| items[i].deflated() && !items[i].comp.is_empty()).collect();
+    let mut deflated: Vec<usize> =
+        (0..items.len()).filter(|&i| items[i].deflated() && !items[i].comp.is_empty()).collect();
     if deflated.is_empty() {
         return Ok((Some(profiles::table()[0].listed_spec), Assign::new()));
     }
@@ -398,7 +422,11 @@ fn choose_profile(items: &[Item]) -> Result<(Option<&'static str>, Assign)> {
     if !shapes.contains(&plain) {
         candidates.extend(usable.iter().copied().filter(|p| p.flush == Flush::Full));
         if tail_only {
-            let tail: Vec<_> = usable.iter().copied().filter(|p| p.flush != Flush::Full && profiles::accepts(p, Shape::Tail)).collect();
+            let tail: Vec<_> = usable
+                .iter()
+                .copied()
+                .filter(|p| p.flush != Flush::Full && profiles::accepts(p, Shape::Tail))
+                .collect();
             candidates.extend(ranked(tail, probe)?);
         }
     } else if shapes.len() == 1 {
@@ -427,7 +455,8 @@ fn choose_profile(items: &[Item]) -> Result<(Option<&'static str>, Assign)> {
     let mut assign = Assign::new();
     for &i in &deflated {
         let it = &items[i];
-        let allowed: Vec<&'static Profile> = usable.iter().copied().filter(|p| profiles::accepts(p, shape[&i])).collect();
+        let allowed: Vec<&'static Profile> =
+            usable.iter().copied().filter(|p| profiles::accepts(p, shape[&i])).collect();
         let has = |v: &[&'static Profile], p: &'static Profile| v.iter().any(|q| std::ptr::eq(*q, p));
         let mut order: Vec<&'static Profile> = used.iter().copied().filter(|p| has(&allowed, p)).collect();
         order.extend(allowed.iter().copied().filter(|p| !has(&used, p)));
@@ -486,11 +515,12 @@ fn choose_profile(items: &[Item]) -> Result<(Option<&'static str>, Assign)> {
 }
 
 /// (fallback version, corrections, failures) for the entries in `only`.
-fn preflate_corrections(items: &[Item], only: &BTreeSet<usize>)
-                        -> (Option<String>, BTreeMap<usize, Vec<u8>>, Vec<(usize, String)>) {
-    let deflated: Vec<usize> = (0..items.len())
-        .filter(|&i| items[i].deflated() && !items[i].comp.is_empty() && only.contains(&i))
-        .collect();
+fn preflate_corrections(
+    items: &[Item],
+    only: &BTreeSet<usize>,
+) -> (Option<String>, BTreeMap<usize, Vec<u8>>, Vec<(usize, String)>) {
+    let deflated: Vec<usize> =
+        (0..items.len()).filter(|&i| items[i].deflated() && !items[i].comp.is_empty() && only.contains(&i)).collect();
     if deflated.is_empty() {
         return (None, BTreeMap::new(), Vec::new());
     }
@@ -525,7 +555,10 @@ fn preflate_corrections(items: &[Item], only: &BTreeSet<usize>)
 }
 
 /// deduce for the entries no profile reproduces, largest first, hints first.
-fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<(BTreeMap<usize, Model>, HashMap<usize, Vec<Model>>)> {
+fn deduce_models(
+    items: &[Item],
+    todo: &BTreeSet<usize>,
+) -> Result<(BTreeMap<usize, Model>, HashMap<usize, Vec<Model>>)> {
     let mut found = BTreeMap::new();
     let mut closest = HashMap::new();
     let mut hints: Vec<Model> = Vec::new();
@@ -594,8 +627,11 @@ enum Closest {
     Codecs(Vec<String>),
 }
 
-fn residuals(items: &[Item], todo: &[(usize, String)], closest: &HashMap<usize, Closest>)
-             -> Result<BTreeMap<usize, (ResModel, Vec<u8>, String)>> {
+fn residuals(
+    items: &[Item],
+    todo: &[(usize, String)],
+    closest: &HashMap<usize, Closest>,
+) -> Result<BTreeMap<usize, (ResModel, Vec<u8>, String)>> {
     let mut out = BTreeMap::new();
     for (i, why) in todo {
         let i = *i;
@@ -616,7 +652,13 @@ fn residuals(items: &[Item], todo: &[(usize, String)], closest: &HashMap<usize, 
             let have = othermethods::compress(&c, data)?;
             (ResModel::Codec(c), patch, have)
         } else {
-            let default = [Model::bare(Params { engine: crate::zlib::Engine::Zlib, level: 6, memlevel: 8, wbits: 15, strategy: 0 })];
+            let default = [Model::bare(Params {
+                engine: crate::zlib::Engine::Zlib,
+                level: 6,
+                memlevel: 8,
+                wbits: 15,
+                strategy: 0,
+            })];
             let near: &[Model] = match closest.get(&i) {
                 Some(Closest::Models(m)) if !m.is_empty() => m,
                 _ => &default,
@@ -813,11 +855,18 @@ enum Node<'a> {
 
 /// A git tree from {path: bytes} (+ directories that must exist), parts in
 /// `lfs_exts` to the local LFS store.
-pub fn write_tree(repo: &Repository, files: Vec<(String, Cow<[u8]>)>, dirs: &[String], lfs_exts: &BTreeSet<String>)
-                  -> Result<Oid> {
+pub fn write_tree(
+    repo: &Repository,
+    files: Vec<(String, Cow<[u8]>)>,
+    dirs: &[String],
+    lfs_exts: &BTreeSet<String>,
+) -> Result<Oid> {
     let mut root: BTreeMap<String, Node> = BTreeMap::new();
-    fn node_for<'m, 'a>(root: &'m mut BTreeMap<String, Node<'a>>, comps: &[&str], full: &str)
-                        -> Result<&'m mut BTreeMap<String, Node<'a>>> {
+    fn node_for<'m, 'a>(
+        root: &'m mut BTreeMap<String, Node<'a>>,
+        comps: &[&str],
+        full: &str,
+    ) -> Result<&'m mut BTreeMap<String, Node<'a>>> {
         let mut node = root;
         for c in comps {
             let next = node.entry(c.to_string()).or_insert_with(|| Node::Dir(BTreeMap::new()));
@@ -869,13 +918,21 @@ pub fn write_tree(repo: &Repository, files: Vec<(String, Cow<[u8]>)>, dirs: &[St
 }
 
 /// The document's parts as a git tree and its pointer.
-pub fn store_document(repo: &Repository, buf: &[u8], doc_hash: &str, lfs_exts: &BTreeSet<String>, display: &str)
-                     -> Result<(Oid, String)> {
+pub fn store_document(
+    repo: &Repository,
+    buf: &[u8],
+    doc_hash: &str,
+    lfs_exts: &BTreeSet<String>,
+    display: &str,
+) -> Result<(Oid, String)> {
     let plan = plan_document(buf)?;
     let original = |reason: &str| {
         warning!("{display}: stored whole: {reason}");
-        eprintln!("[zippy] {}: stored whole, not unpacked for rebuilding, because {}",
-                  crate::util::q(display), crate::util::q(reason));
+        eprintln!(
+            "[zippy] {}: stored whole, not unpacked for rebuilding, because {}",
+            crate::util::q(display),
+            crate::util::q(reason)
+        );
     };
     match plan {
         Plan::Original { reason, mut parts, dirs } => {
@@ -904,8 +961,10 @@ pub fn store_document(repo: &Repository, buf: &[u8], doc_hash: &str, lfs_exts: &
                 files.push((ziplayout::opaque_path(i), Cow::Borrowed(items[i].comp)));
             }
             if !opaque.is_empty() {
-                let reasons: BTreeSet<String> =
-                    opaque.iter().map(|&i| format!("{}: {}", items[i].name, items[i].opaque.as_ref().unwrap())).collect();
+                let reasons: BTreeSet<String> = opaque
+                    .iter()
+                    .map(|&i| format!("{}: {}", items[i].name, items[i].opaque.as_ref().unwrap()))
+                    .collect();
                 warning!(
                     "{display}: {} part(s) kept as stored, they cannot be unpacked: {}",
                     opaque.len(),
@@ -947,8 +1006,15 @@ pub fn store_document(repo: &Repository, buf: &[u8], doc_hash: &str, lfs_exts: &
                 p.corrections.len(),
                 p.residual.len()
             );
-            let text = pointer::write(&tree.to_string(), doc_hash, &p.profile, &entries, p.fallback.as_deref(), &p.comment,
-                                      p.layout.is_some())?;
+            let text = pointer::write(
+                &tree.to_string(),
+                doc_hash,
+                &p.profile,
+                &entries,
+                p.fallback.as_deref(),
+                &p.comment,
+                p.layout.is_some(),
+            )?;
             Ok((tree, text))
         }
     }
@@ -1035,8 +1101,15 @@ fn split_matches(repo: &Repository, tree: &git2::Tree, exts: &BTreeSet<String>, 
 
 /// `passed`: subtrees already found to match. A subtree's answer depends on
 /// the names inside it, and on where it is only for .zippy/original.
-fn split_matches_at(repo: &Repository, tree: &git2::Tree, exts: &BTreeSet<String>, prefix: &str, depth: usize,
-                    left: &mut usize, passed: &mut std::collections::HashSet<git2::Oid>) -> Result<bool> {
+fn split_matches_at(
+    repo: &Repository,
+    tree: &git2::Tree,
+    exts: &BTreeSet<String>,
+    prefix: &str,
+    depth: usize,
+    left: &mut usize,
+    passed: &mut std::collections::HashSet<git2::Oid>,
+) -> Result<bool> {
     let odb = repo.odb()?;
     for entry in tree.iter() {
         if *left == 0 {
@@ -1067,7 +1140,8 @@ fn split_matches_at(repo: &Repository, tree: &git2::Tree, exts: &BTreeSet<String
             continue;
         }
         let want = if path == ziplayout::ORIGINAL { !exts.is_empty() } else { exts.contains(&lfs::ext_of(name)) };
-        let is_lfs = size <= lfs::MAX_POINTER_SIZE && lfs::parse_pointer(repo.find_blob(entry.id())?.content()).is_some();
+        let is_lfs =
+            size <= lfs::MAX_POINTER_SIZE && lfs::parse_pointer(repo.find_blob(entry.id())?.content()).is_some();
         if want != is_lfs {
             return Ok(false);
         }
@@ -1114,7 +1188,9 @@ pub fn kept_pointer(repo: &Repository, path: &str, doc_hash: &str, exts: &BTreeS
                 crate::smudge::recreate_docx(repo, &ptr, path)
             });
             if rebuilt.is_err() {
-                warning!("{path}: the pointer in the index names this document's hash but does not rebuild it; cleaning it again");
+                warning!(
+                    "{path}: the pointer in the index names this document's hash but does not rebuild it; cleaning it again"
+                );
                 return Ok(None);
             }
             crate::cache::mark_verified(repo, entry.id);
@@ -1147,9 +1223,10 @@ fn is_plain_in_index(repo: &Repository, rel_path: &str, data: &[u8]) -> bool {
     let Ok(index) = repo.index() else { return false };
     let Some(e) = index.get_path(std::path::Path::new(rel_path), 0) else { return false };
     // the size first: hashing a large document only to find it was edited would be waste
-    let same_size = repo.odb().and_then(|o| o.read_header(e.id)).is_ok_and(|(size, kind)| {
-        kind == ObjectType::Blob && size == data.len()
-    });
+    let same_size = repo
+        .odb()
+        .and_then(|o| o.read_header(e.id))
+        .is_ok_and(|(size, kind)| kind == ObjectType::Blob && size == data.len());
     same_size && Oid::hash_object(ObjectType::Blob, data).is_ok_and(|o| o == e.id)
 }
 
@@ -1161,8 +1238,15 @@ pub const VERIFY_ENV: &str = "ZIPPY_VERIFY_CLEAN";
 /// is replaced by one that stores the document whole, so no pointer that
 /// cannot be checked out leaves this function. ZIPPY_VERIFY_CLEAN=0 skips
 /// the check (each tier has compared its own bytes already).
-fn checked(repo: &Repository, docx: &[u8], doc_hash: &str, lfs_exts: &BTreeSet<String>, display: &str, tree: Oid,
-           text: String) -> Result<(Oid, String)> {
+fn checked(
+    repo: &Repository,
+    docx: &[u8],
+    doc_hash: &str,
+    lfs_exts: &BTreeSet<String>,
+    display: &str,
+    tree: Oid,
+    text: String,
+) -> Result<(Oid, String)> {
     if std::env::var(VERIFY_ENV).is_ok_and(|v| v == "0") {
         return Ok((tree, text));
     }
@@ -1186,13 +1270,22 @@ fn checked(repo: &Repository, docx: &[u8], doc_hash: &str, lfs_exts: &BTreeSet<S
 
 /// The document as one blob (PROFILE original), read back before it is
 /// trusted. The last resort: costs what plain git would, loses nothing.
-fn store_whole(repo: &Repository, docx: &[u8], doc_hash: &str, lfs_exts: &BTreeSet<String>, display: &str, why: &str)
-               -> Result<(Oid, String)> {
+fn store_whole(
+    repo: &Repository,
+    docx: &[u8],
+    doc_hash: &str,
+    lfs_exts: &BTreeSet<String>,
+    display: &str,
+    why: &str,
+) -> Result<(Oid, String)> {
     let tree = write_tree(repo, vec![(ziplayout::ORIGINAL.to_string(), Cow::Borrowed(docx))], &[], lfs_exts)
         .map_err(|e| Error(format!("{display} could not be stored ({e}); it was to be stored whole, because {why}")))?;
     crate::error!("{display}: stored whole: {why}");
-    eprintln!("[zippy] {}: stored whole, because {}. Please report this document's producer.",
-              crate::util::q(display), crate::util::q(why));
+    eprintln!(
+        "[zippy] {}: stored whole, because {}. Please report this document's producer.",
+        crate::util::q(display),
+        crate::util::q(why)
+    );
     let text = pointer::write(&tree.to_string(), doc_hash, pointer::ORIGINAL_PROFILE, &[], None, b"", false)?;
     let ptr = pointer::parse(&text)?;
     crate::smudge::recreate_docx(repo, &ptr, display)
@@ -1258,14 +1351,22 @@ pub fn clean_bytes(repo: &Repository, path: &str, docx: &[u8]) -> std::result::R
         // it and its parts would never be published): entries with huge
         // extra fields or comments. The document is stored whole instead.
         if text.len() > crate::MAX_POINTER_BYTES {
-            return store_whole(repo, docx, &hash, &lfs_exts, path,
-                               &format!("its pointer would be larger than {} bytes", crate::MAX_POINTER_BYTES));
+            return store_whole(
+                repo,
+                docx,
+                &hash,
+                &lfs_exts,
+                path,
+                &format!("its pointer would be larger than {} bytes", crate::MAX_POINTER_BYTES),
+            );
         }
         checked(repo, docx, &hash, &lfs_exts, path, tree, text)
     });
     let (tree, text) = match described {
         Ok(v) => v,
-        Err(e) => store_whole(repo, docx, &hash, &lfs_exts, path, &format!("it could not be unpacked for rebuilding ({e})"))?,
+        Err(e) => {
+            store_whole(repo, docx, &hash, &lfs_exts, path, &format!("it could not be unpacked for rebuilding ({e})"))?
+        }
     };
     info!("Wrote pointer for {rel_path}: tree={tree} hash={hash}");
     let data = text.into_bytes();

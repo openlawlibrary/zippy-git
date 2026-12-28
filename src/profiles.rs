@@ -55,7 +55,10 @@ impl Profile {
         let mut s = format!(
             "{}-{}-{}-{}-{}",
             if self.engine == Engine::Zlib { "zlib" } else { "ng" },
-            self.level, self.memlevel, self.wbits, self.strategy
+            self.level,
+            self.memlevel,
+            self.wbits,
+            self.strategy
         );
         if let Some(t) = self.tune {
             s.push_str(&format!("+tune{}.{}.{}.{}", t[0], t[1], t[2], t[3]));
@@ -155,15 +158,18 @@ fn load_table(text: &str) -> Result<Vec<Profile>> {
         let name = item.get("name").and_then(|v| v.as_str()).ok_or_else(|| bad(format!("profile {n} has no name")))?;
         let here = |what: &str| bad(format!("profile {name}: {what}"));
         for k in item.keys() {
-            if !["name", "engine", "level", "memlevel", "wbits", "strategy", "tune", "flush", "producers"].contains(&k) {
+            if !["name", "engine", "level", "memlevel", "wbits", "strategy", "tune", "flush", "producers"].contains(&k)
+            {
                 return Err(here(&format!("unknown key {k}")));
             }
         }
-        let int = |k: &str| item.get(k).and_then(|v| v.as_int()).ok_or_else(|| here(&format!("{k} must be a whole number")));
+        let int =
+            |k: &str| item.get(k).and_then(|v| v.as_int()).ok_or_else(|| here(&format!("{k} must be a whole number")));
         let tune = match item.get("tune") {
             None | Some(crate::json::Json::Null) => String::new(),
             Some(t) => {
-                let v: Vec<String> = t.as_array().unwrap_or(&[]).iter().filter_map(|x| x.as_int()).map(|x| x.to_string()).collect();
+                let v: Vec<String> =
+                    t.as_array().unwrap_or(&[]).iter().filter_map(|x| x.as_int()).map(|x| x.to_string()).collect();
                 if v.len() != 4 {
                     return Err(here("tune must be four whole numbers"));
                 }
@@ -177,7 +183,13 @@ fn load_table(text: &str) -> Result<Vec<Profile>> {
             _ => return Err(here("flush must be \"none\", \"sync\" or \"full\"")),
         };
         let engine = item.get("engine").and_then(|v| v.as_str()).ok_or_else(|| here("no engine"))?;
-        let text = format!("{engine}-{}-{}-{}-{}{tune}{flush}", int("level")?, int("memlevel")?, int("wbits")?, int("strategy")?);
+        let text = format!(
+            "{engine}-{}-{}-{}-{}{tune}{flush}",
+            int("level")?,
+            int("memlevel")?,
+            int("wbits")?,
+            int("strategy")?
+        );
         // The same checks a pointer gets, so the table cannot hold what a pointer cannot say.
         let mut p = parse_spec_unlisted(&text).ok_or_else(|| here(&format!("{text} is not a valid profile")))?;
         if out.iter().any(|o| o.name == name) {
@@ -305,8 +317,14 @@ pub fn stream_entry(data: &[u8], p: &Profile, break_kind: u8, brks: &[u64], sink
         return Err(Error(format!("profile {} has no full flushes to replay", describe(p))));
     }
     if fittable(p) {
-        return breaks::stream_with_breaks(data, if break_kind == BREAK_BLOCK { brks } else { &[] }, p.level,
-                                          p.memlevel, p.strategy, sink);
+        return breaks::stream_with_breaks(
+            data,
+            if break_kind == BREAK_BLOCK { brks } else { &[] },
+            p.level,
+            p.memlevel,
+            p.strategy,
+            sink,
+        );
     }
     if !brks.is_empty() && break_kind != BREAK_NONE {
         return Err(Error(format!("profile {} cannot replay block breaks", describe(p))));
@@ -385,19 +403,47 @@ mod tests {
 
     #[test]
     fn specs_have_one_spelling() {
-        for good in ["zlib-0-1-9-4", "ng-9-9-15-0+sync", "zlib-6-7-15-0+tune8.4.258.32+full", "zlib-3-5-12-2+tune0.0.1.1", "zlib-9-9-15-0+tune258.258.258.4096"] {
+        for good in [
+            "zlib-0-1-9-4",
+            "ng-9-9-15-0+sync",
+            "zlib-6-7-15-0+tune8.4.258.32+full",
+            "zlib-3-5-12-2+tune0.0.1.1",
+            "zlib-9-9-15-0+tune258.258.258.4096",
+        ] {
             assert_eq!(parse_spec(good).unwrap().spec(), good);
         }
         // tune values past zlib's own (a match search with no early exit)
-        for slow in ["zlib-9-9-15-0+tune32768.32768.32768.32768", "zlib-6-8-15-0+tune8.4.259.32",
-                     "zlib-6-8-15-0+tune8.4.258.0", "zlib-6-8-15-0+tune8.4.258.4097", "zlib-6-8-15-0+tune8.259.258.32"] {
+        for slow in [
+            "zlib-9-9-15-0+tune32768.32768.32768.32768",
+            "zlib-6-8-15-0+tune8.4.259.32",
+            "zlib-6-8-15-0+tune8.4.258.0",
+            "zlib-6-8-15-0+tune8.4.258.4097",
+            "zlib-6-8-15-0+tune8.259.258.32",
+        ] {
             assert!(parse_spec(slow).is_none(), "{slow}");
         }
         for bad in [
-            "", "zlib", "zlib-6-8-15", "zlib-6-8-15-0-0", "gzip-6-8-15-0", "zlib-06-8-15-0", "zlib-10-8-15-0",
-            "zlib-6-0-15-0", "zlib-6-8-16-0", "zlib-6-8-8-0", "zlib-6-8-15-5", "zlib--6-8-15-0", "zlib-6-8-15-0+",
-            "zlib-6-8-15-0+sync+full", "zlib-6-8-15-0+full+tune8.4.258.32", "zlib-6-8-15-0+tune8.4.258",
-            "zlib-6-8-15-0+tune8.4.258.99999", "zlib-6-8-15-0+SYNC", "zlib-6-8-15-0 ", "python-docx", "fallback",
+            "",
+            "zlib",
+            "zlib-6-8-15",
+            "zlib-6-8-15-0-0",
+            "gzip-6-8-15-0",
+            "zlib-06-8-15-0",
+            "zlib-10-8-15-0",
+            "zlib-6-0-15-0",
+            "zlib-6-8-16-0",
+            "zlib-6-8-8-0",
+            "zlib-6-8-15-5",
+            "zlib--6-8-15-0",
+            "zlib-6-8-15-0+",
+            "zlib-6-8-15-0+sync+full",
+            "zlib-6-8-15-0+full+tune8.4.258.32",
+            "zlib-6-8-15-0+tune8.4.258",
+            "zlib-6-8-15-0+tune8.4.258.99999",
+            "zlib-6-8-15-0+SYNC",
+            "zlib-6-8-15-0 ",
+            "python-docx",
+            "fallback",
         ] {
             assert!(parse_spec(bad).is_none(), "{bad}");
         }

@@ -52,9 +52,12 @@ pub type Part<'a> = (Cow<'a, [u8]>, u32, u64);
 
 /// The archive. `regions`, when given, receives (offset, length) of each
 /// entry's data in the output, in entry order.
-pub fn write_archive<'a>(entries: &[Entry], part: &mut dyn FnMut(usize, &Entry) -> Result<Part<'a>>,
-                         archive_comment: &[u8], mut regions: Option<&mut Vec<(usize, usize)>>)
-                         -> Result<Vec<u8>> {
+pub fn write_archive<'a>(
+    entries: &[Entry],
+    part: &mut dyn FnMut(usize, &Entry) -> Result<Part<'a>>,
+    archive_comment: &[u8],
+    mut regions: Option<&mut Vec<(usize, usize)>>,
+) -> Result<Vec<u8>> {
     let mut out: Vec<u8> = Vec::new();
     let mut cd: Vec<u8> = Vec::new();
     for (n, ent) in entries.iter().enumerate() {
@@ -76,8 +79,11 @@ pub fn write_archive<'a>(entries: &[Entry], part: &mut dyn FnMut(usize, &Entry) 
         for v in [lfh.version_needed, lfh.flags, lfh.method, lfh.dos_time, lfh.dos_date] {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        for v in [if use_dd { 0 } else { crc }, if use_dd { 0 } else { csize as u32 },
-                  if use_dd { 0 } else { usize_ as u32 }] {
+        for v in [
+            if use_dd { 0 } else { crc },
+            if use_dd { 0 } else { csize as u32 },
+            if use_dd { 0 } else { usize_ as u32 },
+        ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&(ent.name_raw.len() as u16).to_le_bytes());
@@ -128,7 +134,6 @@ pub fn write_archive<'a>(entries: &[Entry], part: &mut dyn FnMut(usize, &Entry) 
     out.extend_from_slice(archive_comment);
     Ok(out)
 }
-
 
 fn hfs_ignored(c: char) -> bool {
     let u = c as u32;
@@ -187,8 +192,12 @@ fn gaps(regions: &[(usize, usize)], total: usize, order: &[usize]) -> (Vec<(usiz
 
 /// The patch that turns `written` into `original`. Error when the original's
 /// entries overlap or share data.
-pub fn make_layout(original: &[u8], orig_regions: &[(usize, usize)], written: &[u8],
-                   w_regions: &[(usize, usize)]) -> Result<Vec<u8>> {
+pub fn make_layout(
+    original: &[u8],
+    orig_regions: &[(usize, usize)],
+    written: &[u8],
+    w_regions: &[(usize, usize)],
+) -> Result<Vec<u8>> {
     let mut order: Vec<usize> = (0..orig_regions.len()).collect();
     order.sort_by_key(|&n| (orig_regions[n].0, n));
     let mut prev_end = 0;
@@ -302,13 +311,35 @@ mod name_tests {
 
     #[test]
     fn names_git_checks_are_not_part_paths() {
-        for n in [".git", ".GIT/config", "a/.gitmodules", ".gitattributes", ".gitignore", "x/GITMOD~1", "gi7eba~1",
-                  "GITATT~2", "git~1", ".git .", ".g\u{200c}it", "gi7eb~12/a.xml", "gi7e~123", "g~123456",
-                  "~1234567"] {
+        for n in [
+            ".git",
+            ".GIT/config",
+            "a/.gitmodules",
+            ".gitattributes",
+            ".gitignore",
+            "x/GITMOD~1",
+            "gi7eba~1",
+            "GITATT~2",
+            "git~1",
+            ".git .",
+            ".g\u{200c}it",
+            "gi7eb~12/a.xml",
+            "gi7e~123",
+            "g~123456",
+            "~1234567",
+        ] {
             assert!(!safe_name(n), "{n}");
         }
-        for n in ["word/document.xml", "gif~1.png", "git.txt", "a/gi.xml", "images/logo~2.png", "g~12345", "ab~12345",
-                  "gi7e~12x"] {
+        for n in [
+            "word/document.xml",
+            "gif~1.png",
+            "git.txt",
+            "a/gi.xml",
+            "images/logo~2.png",
+            "g~12345",
+            "ab~12345",
+            "gi7e~12x",
+        ] {
             assert!(safe_name(n), "{n}");
         }
     }

@@ -37,10 +37,8 @@ impl Lines {
             Err(e) => return Err(Error(format!("cannot read {}: {e}", path.display()))),
         };
         let crlf = data.windows(2).any(|w| w == b"\r\n");
-        let mut lines: Vec<Vec<u8>> = data
-            .split(|&b| b == b'\n')
-            .map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec())
-            .collect();
+        let mut lines: Vec<Vec<u8>> =
+            data.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect();
         if lines.last().is_some_and(|l| l.is_empty()) {
             lines.pop();
         }
@@ -191,10 +189,7 @@ fn ignore_lock_files(repo_dir: &Path) -> Result<Vec<String>> {
     }
     file.lines.extend(missing.iter().map(|s| s.as_bytes().to_vec()));
     file.write(&path)?;
-    Ok(vec![format!(
-        "Ignoring office lock files in .gitignore: {} (commit it: git add .gitignore)",
-        missing.join(" ")
-    )])
+    Ok(vec![format!("Ignoring office lock files in .gitignore: {} (commit it: git add .gitignore)", missing.join(" "))])
 }
 
 pub fn untrack(repo_dir: &Path, patterns: &[String]) -> Result<Vec<String>> {
@@ -269,11 +264,7 @@ fn git_bytes(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>>
         let _ = w.join();
     }
     if !out.status.success() {
-        return Err(Error(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+        return Err(Error(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())));
     }
     Ok(out.stdout)
 }

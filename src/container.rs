@@ -29,10 +29,8 @@ fn backoff(n: usize) {
     if n == 0 {
         return;
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
+    let nanos =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     let jitter = (nanos ^ std::process::id().wrapping_mul(2_654_435_761)) % 1000;
     let base = (1u64 << n.min(6)).min(50) * 1000;
     std::thread::sleep(std::time::Duration::from_micros(base + jitter as u64 * 10));
@@ -329,7 +327,12 @@ impl<'r> Published<'r> {
 }
 
 /// refs/zippy/local := (its trees + add) minus published, minus what `keep` rejects.
-pub fn update_local(repo: &Repository, add: &[String], keep: Option<&dyn Fn(&str) -> bool>, message: &str) -> Result<usize> {
+pub fn update_local(
+    repo: &Repository,
+    add: &[String],
+    keep: Option<&dyn Fn(&str) -> bool>,
+    message: &str,
+) -> Result<usize> {
     // a tree, not merely an object: the entry is written with a tree's mode
     let add: Vec<String> = add.iter().filter(|o| is_oid(o) && is_tree(repo, o)).cloned().collect();
     for attempt in 0..REF_ATTEMPTS {
@@ -340,12 +343,8 @@ pub fn update_local(repo: &Repository, add: &[String], keep: Option<&dyn Fn(&str
             None => BTreeSet::new(),
         };
         let pubd = Published::held(repo)?;
-        let want: BTreeSet<String> = have
-            .iter()
-            .chain(add.iter())
-            .filter(|o| !pubd.has(o) && keep.is_none_or(|k| k(o)))
-            .cloned()
-            .collect();
+        let want: BTreeSet<String> =
+            have.iter().chain(add.iter()).filter(|o| !pubd.has(o) && keep.is_none_or(|k| k(o))).cloned().collect();
         if want == have && cur.is_some() {
             return Ok(want.len());
         }
@@ -577,9 +576,13 @@ fn tracking_commits(repo: &Repository) -> Result<Vec<Commit<'_>>> {
 pub fn hold(repo: &Repository, oids: &[String]) -> Result<usize> {
     for oid in oids {
         let o = Oid::from_str(oid).map_err(|_| Error(format!("parts tree {oid} is not in this repository")))?;
-        let obj = repo.find_object(o, None).map_err(|_| Error(format!("parts tree {oid} is not in this repository")))?;
+        let obj =
+            repo.find_object(o, None).map_err(|_| Error(format!("parts tree {oid} is not in this repository")))?;
         if obj.kind() != Some(ObjectType::Tree) {
-            return Err(Error(format!("{oid} is a {}, not a parts tree", obj.kind().map(|k| k.str()).unwrap_or("object"))));
+            return Err(Error(format!(
+                "{oid} is a {}, not a parts tree",
+                obj.kind().map(|k| k.str()).unwrap_or("object")
+            )));
         }
     }
     for attempt in 0..REF_ATTEMPTS {
@@ -650,8 +653,11 @@ pub fn fold_tracking(repo: &Repository) -> Result<()> {
     // two of them in a row would leave the container in between unheld. Set
     // up keeps a ref log for these refs (setup::add_refspecs): every
     // container the ref has named since the last fold is folded.
-    let logs: Vec<std::path::PathBuf> =
-        tips.iter().map(|(r, _)| repo.commondir().join("logs").join(r)).filter(|p| p.metadata().is_ok_and(|m| m.len() > 0)).collect();
+    let logs: Vec<std::path::PathBuf> = tips
+        .iter()
+        .map(|(r, _)| repo.commondir().join("logs").join(r))
+        .filter(|p| p.metadata().is_ok_and(|m| m.len() > 0))
+        .collect();
     // armed again for a tracking ref that has no log (a new remote, a ref
     // deleted and fetched again)
     for (r, _) in &tips {
@@ -682,7 +688,10 @@ pub fn fold_tracking(repo: &Repository) -> Result<()> {
         let mut changed = false;
         for (_, tip) in &tips {
             // a past value may be a tag of a container
-            let Ok(theirs) = repo.find_object(*tip, None).and_then(|o| o.peel_to_commit()).and_then(|c| c.tree()) else { continue };
+            let Ok(theirs) = repo.find_object(*tip, None).and_then(|o| o.peel_to_commit()).and_then(|c| c.tree())
+            else {
+                continue;
+            };
             if let Some(id) = merged(repo, acc.as_ref(), &theirs)? {
                 acc = Some(repo.find_tree(id)?);
                 changed = true;
@@ -837,7 +846,8 @@ fn profile_problem(repo: &Repository, id: Oid) -> Option<String> {
     let line = blob.content().split(|&b| b == b'\n').take(8).find(|l| l.starts_with(b"PROFILE "))?;
     let text = String::from_utf8_lossy(&line[8..]);
     let text = text.trim_end_matches('\r');
-    if text == crate::pointer::FALLBACK_PROFILE || text == crate::pointer::ORIGINAL_PROFILE
+    if text == crate::pointer::FALLBACK_PROFILE
+        || text == crate::pointer::ORIGINAL_PROFILE
         || crate::profiles::parse_spec(text).is_some()
     {
         return None;
@@ -897,8 +907,16 @@ fn scan_commit(repo: &Repository, commit: &Commit) -> Result<(Vec<(String, Strin
 /// subtrees compared once is not compared again wherever else it is listed
 /// (it holds the same blobs there).
 #[allow(clippy::too_many_arguments)]
-fn changed_blobs(repo: &Repository, old: Option<&Tree>, new: &Tree, prefix: &str, out: &mut Vec<(String, Oid)>,
-                 depth: usize, left: &mut usize, seen: &mut std::collections::HashSet<(Oid, Oid)>) -> Result<()> {
+fn changed_blobs(
+    repo: &Repository,
+    old: Option<&Tree>,
+    new: &Tree,
+    prefix: &str,
+    out: &mut Vec<(String, Oid)>,
+    depth: usize,
+    left: &mut usize,
+    seen: &mut std::collections::HashSet<(Oid, Oid)>,
+) -> Result<()> {
     for e in new.iter() {
         if *left == 0 || depth > VERIFY_DEPTH {
             return Err(Error(format!(
@@ -913,11 +931,21 @@ fn changed_blobs(repo: &Repository, old: Option<&Tree>, new: &Tree, prefix: &str
         *left = left.saturating_sub(1 + path.len() / 64);
         match e.kind() {
             Some(ObjectType::Tree) => {
-                let before = was.filter(|w| w.kind() == Some(ObjectType::Tree)).and_then(|w| repo.find_tree(w.id()).ok());
+                let before =
+                    was.filter(|w| w.kind() == Some(ObjectType::Tree)).and_then(|w| repo.find_tree(w.id()).ok());
                 if !seen.insert((before.as_ref().map(|t| t.id()).unwrap_or_else(Oid::zero), e.id())) {
                     continue;
                 }
-                changed_blobs(repo, before.as_ref(), &repo.find_tree(e.id())?, &format!("{path}/"), out, depth + 1, left, seen)?;
+                changed_blobs(
+                    repo,
+                    before.as_ref(),
+                    &repo.find_tree(e.id())?,
+                    &format!("{path}/"),
+                    out,
+                    depth + 1,
+                    left,
+                    seen,
+                )?;
             }
             Some(ObjectType::Blob) if matches!(e.filemode(), 0o100644 | 0o100755) => out.push((path, e.id())),
             _ => {}
@@ -949,8 +977,15 @@ fn pointers_at(repo: &Repository, tree: &Tree, prefix: &str, out: &mut Found) ->
 /// (a tree can list the same subtree at every level: a few objects, billions
 /// of files) is not walked again. It holds no pointer wherever it is; only
 /// the note about a plain document could differ there, by .gitattributes.
-fn pointers_in(repo: &Repository, tree: &Tree, prefix: &str, out: &mut Found, depth: usize, left: &mut usize,
-               nothing: &mut std::collections::HashSet<Oid>) -> Result<()> {
+fn pointers_in(
+    repo: &Repository,
+    tree: &Tree,
+    prefix: &str,
+    out: &mut Found,
+    depth: usize,
+    left: &mut usize,
+    nothing: &mut std::collections::HashSet<Oid>,
+) -> Result<()> {
     for e in tree.iter() {
         if *left == 0 || depth > VERIFY_DEPTH {
             return Err(Error(format!(
@@ -980,9 +1015,7 @@ fn pointers_in(repo: &Repository, tree: &Tree, prefix: &str, out: &mut Found, de
                 BlobKind::Other => {
                     if zippy_filtered(repo, &path) {
                         // too large to be read as a pointer, but written as one
-                        let big_pointer = repo
-                            .find_blob(e.id())
-                            .is_ok_and(|b| crate::pointer::is_pointer(b.content()));
+                        let big_pointer = repo.find_blob(e.id()).is_ok_and(|b| crate::pointer::is_pointer(b.content()));
                         if big_pointer {
                             out.unreadable.push((path, format!("larger than {} bytes", crate::MAX_POINTER_BYTES)));
                         } else {
@@ -1004,7 +1037,10 @@ fn keep_commits(repo: &Repository, commits: &[Commit], message: &str) -> Result<
     for c in commits {
         let (ok, bad) = scan_commit(repo, c)?;
         for (p, why) in bad.into_iter().filter(|(p, _)| zippy_filtered(repo, p)) {
-            log(&format!("{}: the committed pointer names no usable parts tree ({why}); nobody can check it out. Re-add the document and amend the commit", crate::util::q(&p)));
+            log(&format!(
+                "{}: the committed pointer names no usable parts tree ({why}); nobody can check it out. Re-add the document and amend the commit",
+                crate::util::q(&p)
+            ));
         }
         found.extend(ok);
     }
@@ -1142,7 +1178,8 @@ fn lacking_on_remote(repo: &Repository, remote: &str, track: &str) -> Result<Vec
             let branch = repo.branches(Some(git2::BranchType::Local)).ok().and_then(|bs| {
                 bs.flatten().find_map(|(b, _)| {
                     let at = b.get().peel_to_commit().ok()?.id();
-                    (at == *tip || repo.graph_descendant_of(at, *tip).unwrap_or(false)).then(|| b.name().ok().flatten().map(str::to_string))?
+                    (at == *tip || repo.graph_descendant_of(at, *tip).unwrap_or(false))
+                        .then(|| b.name().ok().flatten().map(str::to_string))?
                 })
             });
             let r = crate::util::sh_quote(remote);
@@ -1276,7 +1313,11 @@ pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usi
         }
         // The remote's container is not the one this was built on.
         let had = fetch_target(repo, &source, &track).map_err(|e| {
-            Error(format!("the remote {REF} moved, and fetching it failed{}:\n{}", no_branch(", so the branch was not pushed"), e.0))
+            Error(format!(
+                "the remote {REF} moved, and fetching it failed{}:\n{}",
+                no_branch(", so the branch was not pushed"),
+                e.0
+            ))
         })?;
         let fresh = Repository::open(&gd)?;
         // A container that was replaced or removed may have lost parts of
@@ -1351,12 +1392,14 @@ pub fn pre_push(repo: &Repository, remote: &str, lines: &[String]) -> Result<()>
     for l in lines.iter().map(|l| l.trim_end_matches(['\n', '\r'])).filter(|l| !l.is_empty()) {
         let p: Vec<&str> = l.split(' ').collect();
         if p.len() != 4 {
-            return Err(Error(format!("not pushing: git zippy cannot read this line of the push: {}", crate::util::q(l))));
+            return Err(Error(format!(
+                "not pushing: git zippy cannot read this line of the push: {}",
+                crate::util::q(l)
+            )));
         }
         parsed.push(p);
     }
-    let private: Vec<&str> =
-        parsed.iter().filter(|p| !is_zero(p[1]) && is_private_ref(p[0])).map(|p| p[0]).collect();
+    let private: Vec<&str> = parsed.iter().filter(|p| !is_zero(p[1]) && is_private_ref(p[0])).map(|p| p[0]).collect();
     if !private.is_empty() {
         return Err(Error(format!(
             "not pushing: {} belong(s) to this clone and must not be published (git push --mirror sends every ref). \
@@ -1396,7 +1439,8 @@ pub fn pre_push(repo: &Repository, remote: &str, lines: &[String]) -> Result<()>
         let prefix = format!("refs/remotes/{remote}/");
         let known = push_url(remote).is_none();
         for r in ref_names(repo)? {
-            if known && r.starts_with(&prefix)
+            if known
+                && r.starts_with(&prefix)
                 && let Some(c) = commit_at(repo, &r)
             {
                 let _ = walk.hide(c.id());
@@ -1411,7 +1455,10 @@ pub fn pre_push(repo: &Repository, remote: &str, lines: &[String]) -> Result<()>
             // Text that starts like a pointer at a path zippy does not filter
             // (a test fixture, documentation) is that project's own file.
             let bad: Vec<_> = bad.into_iter().filter(|(p, _)| zippy_filtered(repo, p)).collect();
-            unreadable.extend(bad.into_iter().map(|(p, why)| format!("{} ({why}, commit {})", crate::util::q(&p), &c.id().to_string()[..12])));
+            unreadable.extend(
+                bad.into_iter()
+                    .map(|(p, why)| format!("{} ({why}, commit {})", crate::util::q(&p), &c.id().to_string()[..12])),
+            );
             for (path, tree) in ok {
                 if seen.insert(tree.clone()) {
                     found.push((tree, path));
@@ -1429,7 +1476,12 @@ pub fn pre_push(repo: &Repository, remote: &str, lines: &[String]) -> Result<()>
         if !missing.is_empty() {
             return Err(Error(format!(
                 "not pushing: these pointers name parts trees this repository does not have, so nobody could check them out: {}",
-                missing.iter().take(10).map(|(t, p)| format!("{} ({})", crate::util::q(p), &t[..12.min(t.len())])).collect::<Vec<_>>().join(", ")
+                missing
+                    .iter()
+                    .take(10)
+                    .map(|(t, p)| format!("{} ({})", crate::util::q(p), &t[..12.min(t.len())]))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )));
         }
         // `remote` must get every parts tree of the commits it is sent, and
@@ -1638,7 +1690,9 @@ pub fn verify(repo: &Repository, rev: &str) -> Result<i32> {
         out.push_str(&format!("  {}\n", crate::pointer::OTHER_FORMAT_HINT));
     }
     for path in &found.plain {
-        out.push_str(&format!("PLAIN DOCUMENT  {path}  (committed as the document itself; stored whole until it changes)\n"));
+        out.push_str(&format!(
+            "PLAIN DOCUMENT  {path}  (committed as the document itself; stored whole until it changes)\n"
+        ));
     }
     for (path, t) in found.pointers {
         let lacking: Vec<&str> =

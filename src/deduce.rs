@@ -11,8 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::patch::make_patch;
 use crate::util::{Error, Result, common_prefix};
 use crate::zlib::{
-    BlockInflater, Deflater, Engine, Z_BLOCK, Z_FINISH, Z_FULL_FLUSH, Z_PARTIAL_FLUSH, Z_SYNC_FLUSH,
-    scan_boundaries,
+    BlockInflater, Deflater, Engine, Z_BLOCK, Z_FINISH, Z_FULL_FLUSH, Z_PARTIAL_FLUSH, Z_SYNC_FLUSH, scan_boundaries,
 };
 
 pub const STREAM_CHUNK: usize = crate::profiles::STREAM_CHUNK;
@@ -123,7 +122,11 @@ pub fn parse_model(params: &str, events: &str) -> Result<Model> {
     let mut nums = [0i64; 4];
     for (i, b) in bits[1..].iter().enumerate() {
         nums[i] = py_int(b).ok_or_else(|| {
-            Error(format!("bad number {} in deflate model {}", crate::pointer::py_repr(b), crate::pointer::py_repr(params)))
+            Error(format!(
+                "bad number {} in deflate model {}",
+                crate::pointer::py_repr(b),
+                crate::pointer::py_repr(params)
+            ))
         })?;
     }
     let [level, mem, wb, strat] = nums;
@@ -137,8 +140,11 @@ pub fn parse_model(params: &str, events: &str) -> Result<Model> {
             let i = item.bytes().take_while(|b| b.is_ascii_digit()).count();
             let (gap, modes) = item.split_at(i);
             let bad_item = || Error(format!("bad events item {}", crate::pointer::py_repr(item)));
-            if gap.is_empty() || (gap.len() > 1 && gap.starts_with('0')) || modes.is_empty()
-                || modes.bytes().any(|m| !b"BPSF".contains(&m)) {
+            if gap.is_empty()
+                || (gap.len() > 1 && gap.starts_with('0'))
+                || modes.is_empty()
+                || modes.bytes().any(|m| !b"BPSF".contains(&m))
+            {
                 return Err(bad_item());
             }
             let g: u64 = gap.parse().map_err(|_| bad_item())?;
@@ -490,12 +496,20 @@ pub fn fit(data: &[u8], target: &[u8], base: &Params) -> Result<Option<Model>> {
 /// Bytes of target[at..] matched by continuing `c` over the next
 /// LOOKAHEAD_POINTS flush points of the original.
 /// None when the fit's budget of compressed bytes is spent.
-fn lookahead(c: &Deflater, data: &[u8], start: usize, target: &[u8], at: usize,
-             empties: &BTreeMap<u64, usize>, work: &mut u64) -> Result<Option<usize>> {
+fn lookahead(
+    c: &Deflater,
+    data: &[u8],
+    start: usize,
+    target: &[u8],
+    at: usize,
+    empties: &BTreeMap<u64, usize>,
+    work: &mut u64,
+) -> Result<Option<usize>> {
     let mut look = c.try_clone()?;
     let mut out = Vec::new();
     let mut pos = start;
-    let points: Vec<usize> = empties.keys().map(|&o| o as usize).filter(|&o| o > start).take(LOOKAHEAD_POINTS).collect();
+    let points: Vec<usize> =
+        empties.keys().map(|&o| o as usize).filter(|&o| o > start).take(LOOKAHEAD_POINTS).collect();
     let mut broke = false;
     for o in points {
         let cost = (o - pos) as u64;
@@ -677,8 +691,14 @@ pub fn deduce(data: &[u8], target: &[u8], hints: &[Model], fit_candidates: usize
     r
 }
 
-fn deduce_timed(data: &[u8], target: &[u8], hints: &[Model], fit_candidates: usize, exhaustive: bool,
-                marks: &mut Vec<(&'static str, std::time::Instant)>) -> Result<Deduced> {
+fn deduce_timed(
+    data: &[u8],
+    target: &[u8],
+    hints: &[Model],
+    fit_candidates: usize,
+    exhaustive: bool,
+    marks: &mut Vec<(&'static str, std::time::Instant)>,
+) -> Result<Deduced> {
     if target.is_empty() {
         return Ok(Deduced::default());
     }
@@ -812,9 +832,5 @@ fn deduce_timed(data: &[u8], target: &[u8], hints: &[Model], fit_candidates: usi
             }
         }
     }
-    Ok(Deduced {
-        model: None,
-        tried,
-        nearest: distinct.into_iter().take(RESIDUAL_CANDIDATES).map(|t| t.2).collect(),
-    })
+    Ok(Deduced { model: None, tried, nearest: distinct.into_iter().take(RESIDUAL_CANDIDATES).map(|t| t.2).collect() })
 }

@@ -2,17 +2,12 @@
 //! and configuration decide the bytes of the corrections, so pointers name
 //! the version.
 
-
-
 use crate::util::{Error, Result};
 
 pub const PREFLATE_VERSION: &str = "0.7.6";
 
-const CONFIG: preflate_rs::PreflateConfig = preflate_rs::PreflateConfig {
-    max_chain_length: 4096,
-    plain_text_limit: usize::MAX,
-    verify_compression: true,
-};
+const CONFIG: preflate_rs::PreflateConfig =
+    preflate_rs::PreflateConfig { max_chain_length: 4096, plain_text_limit: usize::MAX, verify_compression: true };
 
 /// 'preflate-rs/0.7.6': what pointers record in FALLBACK.
 pub fn version() -> String {
@@ -74,7 +69,11 @@ const INLINE_MAX: usize = 1 << 10;
 /// Larger corrections are applied in a child process that may allocate
 /// this much and no more, one at a time.
 fn helper_cap(plain: usize) -> usize {
-    let base = std::env::var("ZIPPY_PREFLATE_MAX_MB").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&v| v > 0).unwrap_or(256);
+    let base = std::env::var("ZIPPY_PREFLATE_MAX_MB")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(256);
     // the part's share has a ceiling of its own: a large plain part must not
     // buy a rebuild of any size
     base.saturating_mul(1 << 20).saturating_add(plain.saturating_mul(32).min(PLAIN_SHARE_MAX))
@@ -148,7 +147,11 @@ fn recreate_capped(plain: &[u8], corrections: &[u8]) -> std::result::Result<Vec<
         Some(c) => cfg!(windows) && (c == 3 || c as u32 == 0xC000_0409 || c as u32 == 0x4000_0015),
     };
     if !aborted {
-        return Err(format!("the rebuild process ended with {} {}", out.status, crate::util::q(said.lines().last().unwrap_or(""))));
+        return Err(format!(
+            "the rebuild process ended with {} {}",
+            out.status,
+            crate::util::q(said.lines().last().unwrap_or(""))
+        ));
     }
     Err(format!(
         "preflate could not recreate the stream: its {} bytes of corrections describe a stream that needs more than {} MiB to rebuild (ZIPPY_PREFLATE_MAX_MB raises the limit)",
@@ -161,14 +164,15 @@ fn recreate_capped(plain: &[u8], corrections: &[u8]) -> std::result::Result<Vec<
 pub fn recreate(pairs: &[(&[u8], &[u8])]) -> Result<Vec<Vec<u8>>> {
     parallel(pairs.len(), |i| {
         // ZIPPY_DEBUG_FAIL=preflate-helper: the suite sends every rebuild through the helper
-        let always = cfg!(feature = "fault-injection") && std::env::var("ZIPPY_DEBUG_FAIL").is_ok_and(|v| v == "preflate-helper");
+        let always = cfg!(feature = "fault-injection")
+            && std::env::var("ZIPPY_DEBUG_FAIL").is_ok_and(|v| v == "preflate-helper");
         if pairs[i].1.len() > INLINE_MAX || always {
             recreate_capped(pairs[i].0, pairs[i].1)
         } else {
             recreate_one(pairs[i].0, pairs[i].1)
         }
     })
-        .into_iter()
-        .map(|r| r.map_err(Error))
-        .collect()
+    .into_iter()
+    .map(|r| r.map_err(Error))
+    .collect()
 }

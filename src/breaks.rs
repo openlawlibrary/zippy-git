@@ -29,8 +29,14 @@ pub fn empty_blocks(comp: &[u8], usize_: u64) -> Result<(bool, Vec<u64>)> {
 }
 
 /// Raw deflate with a block forced to end at each offset in `breaks`.
-pub fn stream_with_breaks(data: &[u8], brks: &[u64], level: i32, memlevel: i32, strategy: i32,
-                          sink: Sink) -> Result<bool> {
+pub fn stream_with_breaks(
+    data: &[u8],
+    brks: &[u64],
+    level: i32,
+    memlevel: i32,
+    strategy: i32,
+    sink: Sink,
+) -> Result<bool> {
     let mut co = Deflater::new(Engine::Zlib, level, 15, memlevel, strategy)?;
     let mut buf = Vec::with_capacity(STREAM_CHUNK);
     let n = data.len() as u64;
@@ -68,8 +74,14 @@ fn differs(target: &[u8], at: usize, c: &[u8]) -> bool {
 /// The minimal set of forced breaks that reproduces `target`, or None when
 /// this profile cannot produce it (fit_breaks). Each round confirms one
 /// break or rejects the profile.
-pub fn fit_breaks(data: &[u8], target: &[u8], usize_: u64, level: i32, memlevel: i32, strategy: i32)
-                  -> Result<Option<Vec<u64>>> {
+pub fn fit_breaks(
+    data: &[u8],
+    target: &[u8],
+    usize_: u64,
+    level: i32,
+    memlevel: i32,
+    strategy: i32,
+) -> Result<Option<Vec<u64>>> {
     let want = match block_ends(target, usize_) {
         Ok(w) => w,
         Err(_) => return Ok(None),

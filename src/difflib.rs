@@ -40,8 +40,17 @@ impl<'a> Matcher<'a> {
             b2j[e as usize].push(j);
         }
         let n = b.len() + 1;
-        Matcher { a, b, b2j, len_prev: vec![0; n], stamp_prev: vec![0; n], len_cur: vec![0; n],
-                  stamp_cur: vec![0; n], row: 0, work: u64::MAX }
+        Matcher {
+            a,
+            b,
+            b2j,
+            len_prev: vec![0; n],
+            stamp_prev: vec![0; n],
+            len_cur: vec![0; n],
+            stamp_cur: vec![0; n],
+            row: 0,
+            work: u64::MAX,
+        }
     }
 
     fn find_longest_match(&mut self, alo: usize, ahi: usize, blo: usize, bhi: usize) -> (usize, usize, usize) {

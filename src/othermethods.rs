@@ -180,21 +180,25 @@ struct Lzma {
 impl Lzma {
     fn raw(opts: &mut lz::lzma_options_lzma, encoder: bool) -> Result<Lzma> {
         if encoder && opts.dict_size > MAX_LZMA_ENC_DICT {
-            return Err(Error(format!("LZMA dictionary of {} MiB (the limit for compressing is {} MiB)",
-                                     opts.dict_size >> 20, MAX_LZMA_ENC_DICT >> 20)));
+            return Err(Error(format!(
+                "LZMA dictionary of {} MiB (the limit for compressing is {} MiB)",
+                opts.dict_size >> 20,
+                MAX_LZMA_ENC_DICT >> 20
+            )));
         }
-        let big = if opts.dict_size > (8 << 20) {
-            Some(BIG_CODER.lock().unwrap_or_else(|e| e.into_inner()))
-        } else {
-            None
-        };
+        let big =
+            if opts.dict_size > (8 << 20) { Some(BIG_CODER.lock().unwrap_or_else(|e| e.into_inner())) } else { None };
         let filters = [
             lz::lzma_filter { id: lz::LZMA_FILTER_LZMA1, options: opts as *mut _ as *mut _ },
             lz::lzma_filter { id: lz::LZMA_VLI_UNKNOWN, options: std::ptr::null_mut() },
         ];
         let mut s: lz::lzma_stream = unsafe { std::mem::zeroed() };
         let rc = unsafe {
-            if encoder { lz::lzma_raw_encoder(&mut s, filters.as_ptr()) } else { lz::lzma_raw_decoder(&mut s, filters.as_ptr()) }
+            if encoder {
+                lz::lzma_raw_encoder(&mut s, filters.as_ptr())
+            } else {
+                lz::lzma_raw_decoder(&mut s, filters.as_ptr())
+            }
         };
         if rc != lz::LZMA_OK {
             return Err(Error(format!("Invalid or unsupported options ({rc})")));

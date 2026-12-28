@@ -159,8 +159,12 @@ pub fn ext_of(name: &str) -> String {
 
 /// The bytes to store in the parts tree for one part: the part itself, or
 /// an LFS pointer to it.
-pub fn blob_for_part(repo: &git2::Repository, part_name: &str, data: &[u8], exts: &BTreeSet<String>)
-                     -> Result<Option<Vec<u8>>> {
+pub fn blob_for_part(
+    repo: &git2::Repository,
+    part_name: &str,
+    data: &[u8],
+    exts: &BTreeSet<String>,
+) -> Result<Option<Vec<u8>>> {
     if data.is_empty() {
         return Ok(None);
     }
@@ -218,12 +222,20 @@ mod credential_tests {
     #[test]
     fn a_url_loses_its_user_and_token() {
         let f = super::without_credentials;
-        assert_eq!(f("batch request: https://ana:s3cret@lfs.example/x/y: 403"), "batch request: https://lfs.example/x/y: 403");
-        assert_eq!(f("see https://lfs.example/a@b and ssh://git@host/r"), "see https://lfs.example/a@b and ssh://host/r");
+        assert_eq!(
+            f("batch request: https://ana:s3cret@lfs.example/x/y: 403"),
+            "batch request: https://lfs.example/x/y: 403"
+        );
+        assert_eq!(
+            f("see https://lfs.example/a@b and ssh://git@host/r"),
+            "see https://lfs.example/a@b and ssh://host/r"
+        );
         assert_eq!(f("no url here: a@b"), "no url here: a@b");
         // a signed URL: the token is in the query
-        assert_eq!(f("GET https://s3.example/o/ab?X-Amz-Signature=abc&X-Amz-Credential=k: 403 again"),
-                   "GET https://s3.example/o/ab?... 403 again");
+        assert_eq!(
+            f("GET https://s3.example/o/ab?X-Amz-Signature=abc&X-Amz-Credential=k: 403 again"),
+            "GET https://s3.example/o/ab?... 403 again"
+        );
         assert_eq!(f("https://u:p@h/p#frag"), "https://h/p?...");
     }
 }
@@ -288,7 +300,9 @@ fn smudge_error(oid: &str, stderr: &str) -> String {
     };
     let reason = if reason.is_empty() { "git-lfs gave no reason" } else { &reason };
     let reason = reason.strip_prefix("batch response: ").unwrap_or(reason);
-    if (reason.contains("Git credentials for ") && reason.contains("not found")) || reason.contains("Authentication required") {
+    if (reason.contains("Git credentials for ") && reason.contains("not found"))
+        || reason.contains("Authentication required")
+    {
         return format!("{NO_LOGIN} ({})", reason.trim_end_matches('.'));
     }
     format!("git lfs smudge failed for {oid}: {reason}")
@@ -300,19 +314,28 @@ mod smudge_error_tests {
 
     fn git_lfs_says(reason: &str) -> String {
         let oid = "7".repeat(64);
-        smudge_error(&oid, &format!(
-            "Downloading <unknown file> (5 B)\nError downloading object: <unknown file> (7777777): Smudge error: \
-             Error downloading <unknown file> ({oid}): {reason}\n\nErrors logged to /r/.git/lfs/logs/1.log\n"))
+        smudge_error(
+            &oid,
+            &format!(
+                "Downloading <unknown file> (5 B)\nError downloading object: <unknown file> (7777777): Smudge error: \
+             Error downloading <unknown file> ({oid}): {reason}\n\nErrors logged to /r/.git/lfs/logs/1.log\n"
+            ),
+        )
     }
 
     #[test]
     fn the_reason_is_shown_not_the_progress_line() {
-        assert_eq!(git_lfs_says("batch response: no access"), format!("git lfs smudge failed for {}: no access", "7".repeat(64)));
+        assert_eq!(
+            git_lfs_says("batch response: no access"),
+            format!("git lfs smudge failed for {}: no access", "7".repeat(64))
+        );
         assert!(smudge_error("ab", "Downloading x (5 B)\nfatal: broken\n").ends_with("ab: fatal: broken"));
         assert!(smudge_error("ab", "Downloading x (5 B)\n").ends_with("git-lfs gave no reason"));
         // `fetch_retrying` looks for both words, which git-lfs prints on two lines
-        assert!(smudge_error("ab", "Permission denied\nerror processing config file\n")
-            .ends_with("ab: Permission denied error processing config file"));
+        assert!(
+            smudge_error("ab", "Permission denied\nerror processing config file\n")
+                .ends_with("ab: Permission denied error processing config file")
+        );
     }
 
     #[test]

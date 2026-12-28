@@ -80,10 +80,7 @@ pub fn from_hex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 {
         return None;
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-        .collect()
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
 }
 
 /// Length of the common prefix of `a` and `b`.
@@ -121,13 +118,12 @@ pub fn env_int(name: &str, default: i64) -> i64 {
 }
 
 pub const CP437_HIGH: [char; 128] = [
-    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', 'É', 'æ', 'Æ',
-    'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ', 'á', 'í', 'ó', 'ú', 'ñ', 'Ñ',
-    'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»', '░', '▒', '▓', '│', '┤', '╡', '╢', '╖', '╕',
-    '╣', '║', '╗', '╝', '╜', '╛', '┐', '└', '┴', '┬', '├', '─', '┼', '╞', '╟', '╚', '╔', '╩', '╦',
-    '╠', '═', '╬', '╧', '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘', '┌', '█', '▄', '▌', '▐',
-    '▀', 'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ', '∞', 'φ', 'ε', '∩', '≡', '±',
-    '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²', '■', '\u{a0}',
+    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', 'É', 'æ', 'Æ', 'ô', 'ö', 'ò', 'û',
+    'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ', 'á', 'í', 'ó', 'ú', 'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡',
+    '«', '»', '░', '▒', '▓', '│', '┤', '╡', '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐', '└', '┴', '┬', '├', '─',
+    '┼', '╞', '╟', '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧', '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘', '┌', '█',
+    '▄', '▌', '▐', '▀', 'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ', '∞', 'φ', 'ε', '∩', '≡', '±', '≥',
+    '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²', '■', '\u{a0}',
 ];
 
 /// A zip entry name as Python's zipfile-style decoding gives it: UTF-8 when
@@ -208,7 +204,6 @@ where
     slots.into_iter().map(|m| m.into_inner().unwrap().unwrap()).collect()
 }
 
-
 /// A path as git printed it. Unix paths are bytes; elsewhere git prints UTF-8.
 #[cfg(unix)]
 pub fn os_from_bytes(b: &[u8]) -> std::ffi::OsString {
@@ -258,7 +253,6 @@ pub fn debug_fail(step: &str) -> Result<()> {
         _ => Ok(()),
     }
 }
-
 
 /// The program's allocator: the system's, with a ceiling that only the
 /// preflate helper process sets (`cap_allocations`). Past the ceiling the
@@ -368,7 +362,9 @@ pub fn emit(err: bool, text: String, newline: bool) {
         o.write_all(t.as_bytes()).and_then(|_| if newline { o.write_all(b"\n") } else { Ok(()) })
     } else {
         let mut o = std::io::stdout().lock();
-        o.write_all(t.as_bytes()).and_then(|_| if newline { o.write_all(b"\n") } else { Ok(()) }).and_then(|_| o.flush())
+        o.write_all(t.as_bytes())
+            .and_then(|_| if newline { o.write_all(b"\n") } else { Ok(()) })
+            .and_then(|_| o.flush())
     };
     let _ = r;
 }
@@ -425,7 +421,11 @@ pub const MAX_SEARCH_ENV: &str = "ZIPPY_MAX_SEARCH_MB";
 pub fn max_search() -> u64 {
     static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var(MAX_SEARCH_ENV).ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&v| v > 0).unwrap_or(128)
+        std::env::var(MAX_SEARCH_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(128)
             .saturating_mul(1 << 20)
     })
 }
@@ -435,7 +435,11 @@ pub fn max_search() -> u64 {
 pub fn max_unpacked() -> u64 {
     static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var(MAX_UNPACKED_ENV).ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&v| v > 0).unwrap_or(1024)
+        std::env::var(MAX_UNPACKED_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(1024)
             .saturating_mul(1 << 20)
     })
 }
@@ -458,8 +462,19 @@ mod text_tests {
         // cmd.exe and PowerShell: single quotes mean nothing to cmd, and both act on these
         assert_eq!(sh_quote_for("My Report.docx", true), "\"My Report.docx\"");
         assert_eq!(sh_quote_for("dir\\My Report.docx", true), "\"dir\\My Report.docx\"");
-        for name in ["a'&calc&'.docx", "a\" & calc & \".docx", "$(calc).docx", "%COMSPEC%.docx", "a`b.docx",
-                     "a;b.docx", "a|b.docx", "a^b.docx", "(a).docx", "a!b.docx", ""] {
+        for name in [
+            "a'&calc&'.docx",
+            "a\" & calc & \".docx",
+            "$(calc).docx",
+            "%COMSPEC%.docx",
+            "a`b.docx",
+            "a;b.docx",
+            "a|b.docx",
+            "a^b.docx",
+            "(a).docx",
+            "a!b.docx",
+            "",
+        ] {
             assert_eq!(sh_quote_for(name, true), "<path>", "{name}");
         }
         assert_eq!(sh_quote_for("plain-name_1.docx", true), "plain-name_1.docx");

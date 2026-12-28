@@ -145,7 +145,11 @@ pub fn write(l: Level, msg: &str) {
 /// Whether the index (any stage) or HEAD holds the log's path.
 fn tracked(path: &std::path::Path) -> bool {
     // as the filter finds its repository: GIT_DIR first
-    let Ok(repo) = crate::filter_process::discover().or_else(|_| git2::Repository::discover(path.parent().unwrap_or(path))) else { return false };
+    let Ok(repo) =
+        crate::filter_process::discover().or_else(|_| git2::Repository::discover(path.parent().unwrap_or(path)))
+    else {
+        return false;
+    };
     let Some(rel) = repo.workdir().and_then(|w| {
         let w = w.canonicalize().ok()?;
         path.parent()?.canonicalize().ok()?.join(path.file_name()?).strip_prefix(&w).ok().map(|p| p.to_path_buf())

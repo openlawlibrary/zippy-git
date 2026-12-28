@@ -10,9 +10,9 @@ use git2::{Oid, Repository};
 use crate::pointer::{self, Entry, Pointer};
 use crate::profiles::{self, Profile};
 use crate::util::{Error, Result, sha256_hex};
-use crate::zlib::crc32_of;
 use crate::ziplayout::{self, METHOD_DEFLATE, METHOD_STORE};
-use crate::{container, deduce, debug, info, lfs, othermethods, patch, preflate, reuse};
+use crate::zlib::crc32_of;
+use crate::{container, debug, deduce, info, lfs, othermethods, patch, preflate, reuse};
 
 #[derive(Clone, Copy)]
 pub enum Prof {
@@ -93,8 +93,13 @@ fn preflate_streams(parts: &Parts, entries: &[Entry]) -> Result<HashMap<usize, V
 const PARALLEL_MIN: usize = 256 * 1024;
 
 /// One entry's (compressed bytes, crc32, plain size) for the writer.
-fn entry_part<'p>(parts: &'p Parts, n: usize, ent: &Entry, profile: Prof,
-                  rebuilt: &'p HashMap<usize, Vec<u8>>) -> Result<ziplayout::Part<'p>> {
+fn entry_part<'p>(
+    parts: &'p Parts,
+    n: usize,
+    ent: &Entry,
+    profile: Prof,
+    rebuilt: &'p HashMap<usize, Vec<u8>>,
+) -> Result<ziplayout::Part<'p>> {
     let (lfh, pol) = (&ent.lfh, &ent.policy);
     if ent.is_dir {
         return Ok((Cow::Borrowed(ziplayout::dir_data(lfh.method)), 0, 0));
@@ -154,8 +159,13 @@ fn entry_part<'p>(parts: &'p Parts, n: usize, ent: &Entry, profile: Prof,
 }
 
 /// The archive, in memory, from the parts and the pointer's entries.
-pub fn build_docx_bytes(parts: &Parts, entries: &[Entry], profile: Prof, comment: &[u8],
-                        layout: bool) -> Result<Vec<u8>> {
+pub fn build_docx_bytes(
+    parts: &Parts,
+    entries: &[Entry],
+    profile: Prof,
+    comment: &[u8],
+    layout: bool,
+) -> Result<Vec<u8>> {
     // Two entries never share a part: each would be compressed again in full.
     let mut seen = std::collections::HashSet::new();
     for (n, e) in entries.iter().enumerate() {
@@ -169,17 +179,22 @@ pub fn build_docx_bytes(parts: &Parts, entries: &[Entry], profile: Prof, comment
     let sizes: Vec<usize> = entries
         .iter()
         .enumerate()
-        .map(|(n, e)| if e.is_dir || e.policy.opaque { 0 } else { parts.get(&ziplayout::entry_path(n, e)).map_or(0, <[u8]>::len) })
+        .map(|(n, e)| {
+            if e.is_dir || e.policy.opaque { 0 } else { parts.get(&ziplayout::entry_path(n, e)).map_or(0, <[u8]>::len) }
+        })
         .collect();
     let threads = if sizes.iter().sum::<usize>() >= PARALLEL_MIN { crate::util::threads() } else { 1 };
     let mut order: Vec<usize> = (0..entries.len()).collect();
     order.sort_by_key(|&n| std::cmp::Reverse(sizes[n]));
-    let done = crate::util::parallel_n(order.len(), threads, |k| entry_part(parts, order[k], &entries[order[k]], profile, &rebuilt));
+    let done = crate::util::parallel_n(order.len(), threads, |k| {
+        entry_part(parts, order[k], &entries[order[k]], profile, &rebuilt)
+    });
     let mut by_entry: Vec<Option<Result<ziplayout::Part>>> = (0..entries.len()).map(|_| None).collect();
     for (n, r) in order.into_iter().zip(done) {
         by_entry[n] = Some(r);
     }
-    let mut f = |n: usize, _: &Entry| by_entry[n].take().unwrap_or_else(|| Err(Error(format!("entry {n} asked for twice"))));
+    let mut f =
+        |n: usize, _: &Entry| by_entry[n].take().unwrap_or_else(|| Err(Error(format!("entry {n} asked for twice"))));
     if !layout {
         return ziplayout::write_archive(entries, &mut f, comment, None);
     }
@@ -220,8 +235,7 @@ fn wanted_parts(ptr: &Pointer) -> std::collections::HashSet<String> {
 /// The files of a parts tree that `wanted` names, in memory; LFS parts
 /// resolved in one batch. Nothing else in the tree is opened: the tree is
 /// whatever the pointer's author chose.
-pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collections::HashSet<String>)
-                  -> Result<Parts> {
+pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collections::HashSet<String>) -> Result<Parts> {
     if wanted.iter().any(|w| w.bytes().filter(|&b| b == b'/').count() > crate::util::MAX_NAME_DEPTH + 4) {
         return Err(Error("an entry name has more folder levels than a parts tree can".into()));
     }
@@ -245,19 +259,33 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
         trees: usize,
         bytes: u64,
     }
-    let too_big = || Error(format!(
-        "its parts tree holds more than {} files or {} MiB, the most a document can need",
-        crate::util::MAX_PARTS, crate::util::max_parts_bytes() >> 20
-    ));
+    let too_big = || {
+        Error(format!(
+            "its parts tree holds more than {} files or {} MiB, the most a document can need",
+            crate::util::MAX_PARTS,
+            crate::util::max_parts_bytes() >> 20
+        ))
+    };
     // every folder the entries name is entered once; a tree that lists one
     // name many times does not get more visits than that
-    let mut budget = Budget { files: crate::util::MAX_PARTS, trees: folders.len(), bytes: crate::util::max_parts_bytes() };
+    let mut budget =
+        Budget { files: crate::util::MAX_PARTS, trees: folders.len(), bytes: crate::util::max_parts_bytes() };
     #[allow(clippy::too_many_arguments)]
-    fn walk(repo: &Repository, odb: &git2::Odb, t: &git2::Tree, prefix: &str, depth: usize, budget: &mut Budget,
-            too_big: &dyn Fn() -> Error, wanted: &std::collections::HashSet<String>,
-            folders: &std::collections::HashSet<&str>, parts: &mut HashMap<String, PartFile>, large: &mut Option<MutexGuard<'static, ()>>,
-            pending: &mut Vec<((String, u64), Vec<String>)>,
-            place: &mut HashMap<(String, u64), usize>) -> Result<()> {
+    fn walk(
+        repo: &Repository,
+        odb: &git2::Odb,
+        t: &git2::Tree,
+        prefix: &str,
+        depth: usize,
+        budget: &mut Budget,
+        too_big: &dyn Fn() -> Error,
+        wanted: &std::collections::HashSet<String>,
+        folders: &std::collections::HashSet<&str>,
+        parts: &mut HashMap<String, PartFile>,
+        large: &mut Option<MutexGuard<'static, ()>>,
+        pending: &mut Vec<((String, u64), Vec<String>)>,
+        place: &mut HashMap<(String, u64), usize>,
+    ) -> Result<()> {
         for entry in t.iter() {
             let name = String::from_utf8_lossy(entry.name_bytes());
             let path = format!("{prefix}{name}");
@@ -275,7 +303,21 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
                 }
                 budget.trees -= 1;
                 let sub = repo.find_tree(entry.id())?;
-                walk(repo, odb, &sub, &format!("{path}/"), depth + 1, budget, too_big, wanted, folders, parts, large, pending, place)?;
+                walk(
+                    repo,
+                    odb,
+                    &sub,
+                    &format!("{path}/"),
+                    depth + 1,
+                    budget,
+                    too_big,
+                    wanted,
+                    folders,
+                    parts,
+                    large,
+                    pending,
+                    place,
+                )?;
                 continue;
             }
             let known = reuse::blob(entry.id());
@@ -313,7 +355,21 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
         Ok(())
     }
     let mut place = HashMap::new();
-    walk(repo, &odb, tree, "", 0, &mut budget, &too_big, wanted, &folders, &mut parts, &mut large, &mut pending, &mut place)?;
+    walk(
+        repo,
+        &odb,
+        tree,
+        "",
+        0,
+        &mut budget,
+        &too_big,
+        wanted,
+        &folders,
+        &mut parts,
+        &mut large,
+        &mut pending,
+        &mut place,
+    )?;
     if !pending.is_empty() {
         let wanted: Vec<(String, u64)> = pending.iter().map(|(k, _)| k.clone()).collect();
         // an LFS part's bytes are counted where they are copied, once per path
@@ -415,13 +471,10 @@ pub fn smudge_bytes(repo: Option<&Repository>, path: &str, data: &[u8]) -> Resul
         return Ok(data.to_vec());
     }
     let path = &*crate::util::q(path);
-    let ptr = std::str::from_utf8(data)
-        .map_err(Error::from)
-        .and_then(pointer::parse)
-        .map_err(|e| {
-            crate::error!("Unreadable pointer for {path}: {e}");
-            Error(format!("{path}: {e}"))
-        })?;
+    let ptr = std::str::from_utf8(data).map_err(Error::from).and_then(pointer::parse).map_err(|e| {
+        crate::error!("Unreadable pointer for {path}: {e}");
+        Error(format!("{path}: {e}"))
+    })?;
     let repo = repo.ok_or_else(|| Error("no repository".into()))?;
     recreate_docx(repo, &ptr, path).inspect(|_| crate::cache::mark_verified_text(repo, data)).map_err(|e| {
         if is_partial_clone(repo) {
@@ -472,7 +525,10 @@ pub fn failure_report(failures: &[(String, String)]) -> String {
         lines.push(format!("[zippy]   {}", pointer::OTHER_FORMAT_HINT));
     }
     if failures.iter().any(|(_, e)| e.contains(lfs::NO_LOGIN)) {
-        lines.push("[zippy]   Logins are saved per computer. To sign in and download the images: git lfs fetch --all origin".into());
+        lines.push(
+            "[zippy]   Logins are saved per computer. To sign in and download the images: git lfs fetch --all origin"
+                .into(),
+        );
     }
     lines.push("[zippy]   Fix the cause (often: fetch, or go online for LFS), then run: git zippy checkout".into());
     lines.join("\n") + "\n"
