@@ -381,8 +381,11 @@ fn staged_entries(repo: &Repository) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
+/// (pointer blob, parts tree) pairs by the first two pairs of hex digits.
+type FanOut<'a> = BTreeMap<&'a str, BTreeMap<&'a str, Vec<(&'a String, &'a String)>>>;
+
 fn staged_tree(repo: &Repository, entries: &BTreeMap<String, String>, base: Option<&Tree>) -> Result<Oid> {
-    let mut groups: BTreeMap<&str, BTreeMap<&str, Vec<(&String, &String)>>> = BTreeMap::new();
+    let mut groups: FanOut = BTreeMap::new();
     for (p, t) in entries {
         groups.entry(&p[..2]).or_default().entry(&p[2..4]).or_default().push((p, t));
     }
@@ -1151,10 +1154,10 @@ fn lacking_on_remote(repo: &Repository, remote: &str, track: &str) -> Result<Vec
     // on that remote (fetched from it, or pushed to it): a commit of
     // refs/remotes/<remote>/*.
     let seen = remote_tips(repo, Some(remote))?;
-    let (tips, unseen): (Vec<(String, Oid)>, Vec<(String, Oid)>) =
-        listed_tips(repo, &push_url(remote).unwrap_or_else(|| remote.to_string()))
-            .into_iter()
-            .partition(|(_, t)| seen.iter().any(|s| s == t || repo.graph_descendant_of(*s, *t).unwrap_or(false)));
+    type Tips = Vec<(String, Oid)>;
+    let (tips, unseen): (Tips, Tips) = listed_tips(repo, &push_url(remote).unwrap_or_else(|| remote.to_string()))
+        .into_iter()
+        .partition(|(_, t)| seen.iter().any(|s| s == t || repo.graph_descendant_of(*s, *t).unwrap_or(false)));
     let tips: Vec<Oid> = tips.into_iter().map(|(_, t)| t).collect();
     let found = named_trees(repo, &tips, &pending)?;
     // 'git zippy sync' says which refs it left alone, so nobody takes the
@@ -1703,9 +1706,7 @@ pub fn verify(repo: &Repository, rev: &str) -> Result<i32> {
         } else if !is_tree(repo, &t) {
             out.push_str(&format!("NOT A TREE  {path}  {t}\n"));
             bad += 1;
-        } else if pushed && lacking.is_empty() {
-            ok += 1;
-        } else if !pushed && pubd.has(&t) {
+        } else if (pushed && lacking.is_empty()) || (!pushed && pubd.has(&t)) {
             ok += 1;
         } else if !pushed && kept_here(&t) {
             unpublished += 1;

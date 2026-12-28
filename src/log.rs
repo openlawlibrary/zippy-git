@@ -164,10 +164,10 @@ fn tracked(path: &std::path::Path) -> bool {
 /// put a symbolic link (or, elsewhere, a pipe) at the log's name. Only a
 /// regular file is appended to, and a link is never followed.
 fn open_log(path: &std::path::Path) -> Option<File> {
-    if let Ok(m) = std::fs::symlink_metadata(path) {
-        if !m.file_type().is_file() {
-            return None;
-        }
+    if let Ok(m) = std::fs::symlink_metadata(path)
+        && !m.file_type().is_file()
+    {
+        return None;
     }
     let mut o = OpenOptions::new();
     o.create(true).append(true);

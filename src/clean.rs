@@ -514,11 +514,11 @@ fn choose_profile(items: &[Item]) -> Result<(Option<&'static str>, Assign)> {
     Ok((Some(default.0), assign))
 }
 
-/// (fallback version, corrections, failures) for the entries in `only`.
-fn preflate_corrections(
-    items: &[Item],
-    only: &BTreeSet<usize>,
-) -> (Option<String>, BTreeMap<usize, Vec<u8>>, Vec<(usize, String)>) {
+/// Fallback version, corrections per entry, entries it failed on and why.
+type Corrections = (Option<String>, BTreeMap<usize, Vec<u8>>, Vec<(usize, String)>);
+
+/// The preflate tier for the entries in `only`.
+fn preflate_corrections(items: &[Item], only: &BTreeSet<usize>) -> Corrections {
     let deflated: Vec<usize> =
         (0..items.len()).filter(|&i| items[i].deflated() && !items[i].comp.is_empty() && only.contains(&i)).collect();
     if deflated.is_empty() {
@@ -554,11 +554,11 @@ fn preflate_corrections(
     (Some(tool), corrections, failed)
 }
 
+/// The exact model per entry, and the closest ones for the entries without.
+type Deductions = (BTreeMap<usize, Model>, HashMap<usize, Vec<Model>>);
+
 /// deduce for the entries no profile reproduces, largest first, hints first.
-fn deduce_models(
-    items: &[Item],
-    todo: &BTreeSet<usize>,
-) -> Result<(BTreeMap<usize, Model>, HashMap<usize, Vec<Model>>)> {
+fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deductions> {
     let mut found = BTreeMap::new();
     let mut closest = HashMap::new();
     let mut hints: Vec<Model> = Vec::new();
@@ -627,11 +627,14 @@ enum Closest {
     Codecs(Vec<String>),
 }
 
+/// Closest model, the patch from its output, and why the entry needs one.
+type Residual = (ResModel, Vec<u8>, String);
+
 fn residuals(
     items: &[Item],
     todo: &[(usize, String)],
     closest: &HashMap<usize, Closest>,
-) -> Result<BTreeMap<usize, (ResModel, Vec<u8>, String)>> {
+) -> Result<BTreeMap<usize, Residual>> {
     let mut out = BTreeMap::new();
     for (i, why) in todo {
         let i = *i;
@@ -675,8 +678,11 @@ fn residuals(
     Ok(out)
 }
 
-/// bzip2 and LZMA entries: (exact codec, closest codecs).
-fn codec_models(items: &[Item]) -> Result<(BTreeMap<usize, String>, BTreeMap<usize, Vec<String>>)> {
+/// The exact codec per entry, and the closest ones for the entries without.
+type CodecModels = (BTreeMap<usize, String>, BTreeMap<usize, Vec<String>>);
+
+/// bzip2 and LZMA entries.
+fn codec_models(items: &[Item]) -> Result<CodecModels> {
     let mut found = BTreeMap::new();
     let mut closest = BTreeMap::new();
     let mut left = crate::util::MAX_CODEC_SEARCH_DOC;
@@ -1024,7 +1030,7 @@ fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -1046,12 +1052,8 @@ fn pointer_entries(p: &PointerPlan) -> Vec<Entry> {
         if model.is_none() {
             match res {
                 Some(ResModel::Deflate(m)) => model = Some(m),
-                Some(ResModel::Codec(c)) => {
-                    if codec.is_none() {
-                        codec = Some(c);
-                    }
-                }
-                None => {}
+                Some(ResModel::Codec(c)) if codec.is_none() => codec = Some(c),
+                _ => {}
             }
         }
         if codec.is_some() {

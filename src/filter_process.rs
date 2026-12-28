@@ -269,7 +269,7 @@ fn parts_size_at(
             let want = limit.saturating_sub(total);
             let size = parts_size_at(repo, odb, &repo.find_tree(e.id())?, want, depth + 1, left, known)?;
             // whole only when neither limit cut the walk short
-            if size < want && (*left > 0 || before == 0) && depth + 1 <= crate::util::MAX_NAME_DEPTH + 4 {
+            if size < want && (*left > 0 || before == 0) && depth < crate::util::MAX_NAME_DEPTH + 4 {
                 known.insert(e.id(), size);
             }
             total = total.saturating_add(size);

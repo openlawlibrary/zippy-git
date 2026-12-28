@@ -60,14 +60,14 @@ impl<'a> Matcher<'a> {
         self.row += 1;
         let mut prev_row = self.row; // nothing valid yet
         self.row += 1;
-        for i in alo..ahi {
+        for (i, &byte) in (alo..).zip(&a[alo..ahi]) {
             let cur_row = self.row;
             self.row += 1;
-            self.work = self.work.saturating_sub(self.b2j[a[i] as usize].len() as u64 + 1);
+            self.work = self.work.saturating_sub(self.b2j[byte as usize].len() as u64 + 1);
             if self.work == 0 {
                 return (alo, blo, 0);
             }
-            for &j in &self.b2j[a[i] as usize] {
+            for &j in &self.b2j[byte as usize] {
                 if j < blo {
                     continue;
                 }
@@ -140,12 +140,7 @@ impl<'a> Matcher<'a> {
     }
 }
 
-#[cfg(test)]
-pub fn opcodes(a: &[u8], b: &[u8]) -> Vec<Opcode> {
-    opcodes_within(a, b, u64::MAX).unwrap()
-}
-
-/// `opcodes`, or None once the matcher has compared `work` positions: the
+/// The opcodes that turn `a` into `b`, or None once the matcher has compared `work` positions: the
 /// number of passes depends on the data, and one-byte matches make it cubic.
 pub fn opcodes_within(a: &[u8], b: &[u8], work: u64) -> Option<Vec<Opcode>> {
     let mut m = Matcher::new(a, b);

@@ -129,9 +129,7 @@ fn with_seen<T>(repo: &git2::Repository, f: impl FnOnce(&Path, &mut Seen) -> T) 
     let file = repo.commondir().join("zippy").join("verified");
     let mut g = SEEN.lock().unwrap();
     if g.as_ref().is_none_or(|(p, _)| *p != file) {
-        let set = std::fs::read(&file)
-            .map(|d| d.chunks_exact(20).map(|c| c.try_into().unwrap()).collect())
-            .unwrap_or_default();
+        let set = std::fs::read(&file).map(|d| d.as_chunks::<20>().0.iter().copied().collect()).unwrap_or_default();
         *g = Some((file.clone(), set));
     }
     f(&file, &mut g.as_mut().unwrap().1)

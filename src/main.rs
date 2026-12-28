@@ -267,7 +267,7 @@ fn convert_cmd(args: &[String]) -> i32 {
     let mut n = 0;
     for (path, oid) in &after {
         if before.get(path).is_some_and(|old| old != oid) {
-            println!("converted  {}", util::q(&path));
+            println!("converted  {}", util::q(path));
             n += 1;
         }
     }
@@ -544,7 +544,7 @@ fn clean_cmd(args: &[String]) -> i32 {
     let repo = match filter_process::discover() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("git-zippy clean: failed to clean {}: {e}", util::q(&path));
+            eprintln!("git-zippy clean: failed to clean {}: {e}", util::q(path));
             return 1;
         }
     };
@@ -565,7 +565,7 @@ fn clean_cmd(args: &[String]) -> i32 {
         }
         Err(clean::CleanError::Failed(e)) => {
             crate::error!("Unhandled exception: {e}");
-            eprintln!("git-zippy clean: failed to clean {}: {e}", util::q(&path));
+            eprintln!("git-zippy clean: failed to clean {}: {e}", util::q(path));
             1
         }
     }

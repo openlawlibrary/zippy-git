@@ -17,6 +17,8 @@ cargo build --release
 cargo test --release
 ```
 
+Before a commit, format with `cargo fmt` and check with `cargo clippy --all-targets -- -D warnings`.
+
 Put `target/release/git-zippy` on your `PATH`, then:
 
 ```bash

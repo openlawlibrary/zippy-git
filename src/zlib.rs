@@ -527,6 +527,8 @@ impl BlockInflater {
                 break Err(Error(format!("inflate failed: {rc}")));
             }
             if self.s.data_type & 128 != 0 {
+                // 32 bits on Windows
+                #[allow(clippy::unnecessary_cast)]
                 ends.push(self.s.total_out as u64);
             }
             if self.s.avail_in == 0 {
@@ -577,6 +579,8 @@ pub fn scan_boundaries(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
         if rc != Z_OK {
             break Err(Error(format!("inflate failed: {rc}")));
         }
+        // 32 bits on Windows
+        #[allow(clippy::unnecessary_cast)]
         let here = (s.total_in as u64, s.total_out as u64);
         if here == last {
             break Err(Error("inflate made no progress".into()));

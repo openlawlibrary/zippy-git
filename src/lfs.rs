@@ -261,7 +261,7 @@ static LOGIN: Mutex<Login> = Mutex::new(Login::Unknown);
 fn fetch(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
     let mut login = LOGIN.lock().unwrap_or_else(|e| e.into_inner());
     match &*login {
-        Login::Missing(e) => return Err(Error(e.clone())),
+        Login::Missing(e) => Err(Error(e.clone())),
         Login::Asked => {
             drop(login);
             let r = fetch_retrying(workdir, oid, size);

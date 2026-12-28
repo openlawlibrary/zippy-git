@@ -706,7 +706,7 @@ fn deduce_timed(
     if let Ok((_, empties, _)) = structure(target, data.len() as u64) {
         let pts: Vec<(u64, usize)> = empties.iter().filter(|e| *e.1 <= 3).map(|(&o, &e)| (o, e)).collect();
         if !pts.is_empty() {
-            guesses = [b'S', b'F']
+            guesses = b"SF"
                 .iter()
                 .map(|&m| pts.iter().map(|&(o, e)| (o, (m as char).to_string().repeat(e))).collect())
                 .collect();
@@ -752,12 +752,12 @@ fn deduce_timed(
     marks.push(("structure", std::time::Instant::now()));
     let nh = hints.len() as i64;
     for (i, h) in hints.iter().enumerate() {
-        if !scored.contains_key(&h.p) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = scored.entry(h.p) {
             tried += 1;
             match score_bare(data, target, &guesses, h.p) {
                 Outcome::Exact(m) => return Ok(exact(m, tried)),
                 Outcome::Score(got, guess) => {
-                    scored.insert(h.p, Scored { neg: -got, order: -nh + i as i64, bare: h.p, guess });
+                    slot.insert(Scored { neg: -got, order: -nh + i as i64, bare: h.p, guess });
                 }
             }
         }

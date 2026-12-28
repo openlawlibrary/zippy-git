@@ -31,6 +31,15 @@ cargo test --release
 cargo build --release --features fault-injection --target-dir target-test
 ```
 
+Before every commit, both without a complaint:
+
+```bash
+cargo fmt --check                          # layout: rustfmt.toml, lines up to 120
+cargo clippy --all-targets -- -D warnings  # code quality; also on Windows when cfg(windows) code changed
+```
+
+A warning that is wrong gets an `#[allow(...)]` on that one statement, with the reason.
+
 In the test repository, next to this one:
 
 ```bash
@@ -78,7 +87,7 @@ Waiting for the owner:
 | Topic | Recommendation |
 |---|---|
 | Tests: move them here? | Yes. One change then holds code, docs and tests, and CI needs one checkout. The suite only runs `git` and `git zippy`, so it does not depend on the Python code. |
-| CI | GitHub Actions on Linux and Windows: `cargo test` and the suite. Easiest after the tests move. |
+| CI | GitHub Actions on Linux and Windows: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and the suite; `cargo deny` for advisories and licences. Easiest after the tests move. |
 | Message when a hook cannot find `git-zippy` | Say which program is missing and how to remove the hook, as git-lfs does. Today the hook only fails. |
 
 To do, no decision needed:
