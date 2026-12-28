@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use git2::{Oid, Repository};
 
@@ -11,7 +12,7 @@ use crate::profiles::{self, Profile};
 use crate::util::{Error, Result, sha256_hex};
 use crate::zlib::crc32_of;
 use crate::ziplayout::{self, METHOD_DEFLATE, METHOD_STORE};
-use crate::{container, deduce, debug, info, lfs, othermethods, patch, preflate};
+use crate::{container, deduce, debug, info, lfs, othermethods, patch, preflate, reuse};
 
 #[derive(Clone, Copy)]
 pub enum Prof {
@@ -38,12 +39,37 @@ pub fn profile_for(text: &str) -> Result<Prof> {
     }
 }
 
-fn part<'p>(parts: &'p HashMap<String, Vec<u8>>, name: &str) -> Result<&'p [u8]> {
-    parts.get(name).map(|v| &v[..]).ok_or_else(|| Error(format!("parts tree has no {name}")))
+/// One file of a parts tree.
+pub struct PartFile {
+    data: Arc<Vec<u8>>,
+    /// its blob; None for content from LFS
+    blob: Option<Oid>,
+}
+
+/// Documents with more bytes of parts than this are rebuilt one at a time,
+/// whatever the number of checkout threads: each is in memory whole.
+const LARGE_DOCUMENT: u64 = 64 << 20;
+static ONE_LARGE: Mutex<()> = Mutex::new(());
+
+/// The parts a document is rebuilt from, by path.
+pub struct Parts {
+    files: HashMap<String, PartFile>,
+    /// held by a large document until its parts are dropped
+    _large: Option<MutexGuard<'static, ()>>,
+}
+
+impl Parts {
+    fn get(&self, name: &str) -> Option<&[u8]> {
+        self.files.get(name).map(|f| &f.data[..])
+    }
+}
+
+fn part<'p>(parts: &'p Parts, name: &str) -> Result<&'p [u8]> {
+    parts.get(name).ok_or_else(|| Error(format!("parts tree has no {name}")))
 }
 
 /// Deflate streams rebuilt from fallback corrections, by entry index.
-fn preflate_streams(parts: &HashMap<String, Vec<u8>>, entries: &[Entry]) -> Result<HashMap<usize, Vec<u8>>> {
+fn preflate_streams(parts: &Parts, entries: &[Entry]) -> Result<HashMap<usize, Vec<u8>>> {
     let todo: Vec<usize> = (0..entries.len())
         .filter(|&n| {
             let e = &entries[n];
@@ -67,7 +93,7 @@ fn preflate_streams(parts: &HashMap<String, Vec<u8>>, entries: &[Entry]) -> Resu
 const PARALLEL_MIN: usize = 256 * 1024;
 
 /// One entry's (compressed bytes, crc32, plain size) for the writer.
-fn entry_part<'p>(parts: &'p HashMap<String, Vec<u8>>, n: usize, ent: &Entry, profile: Prof,
+fn entry_part<'p>(parts: &'p Parts, n: usize, ent: &Entry, profile: Prof,
                   rebuilt: &'p HashMap<usize, Vec<u8>>) -> Result<ziplayout::Part<'p>> {
     let (lfh, pol) = (&ent.lfh, &ent.policy);
     if ent.is_dir {
@@ -111,14 +137,24 @@ fn entry_part<'p>(parts: &'p HashMap<String, Vec<u8>>, n: usize, ent: &Entry, pr
                 )));
             }
             Prof::Original => return Err(Error("unknown compression profile kind: original".into())),
-            Prof::Named(p) => Cow::Owned(profiles::compress_entry(raw, &p, pol.break_kind, &pol.flush_offsets)?),
+            Prof::Named(p) => {
+                let compress = || profiles::compress_entry(raw, &p, pol.break_kind, &pol.flush_offsets);
+                let blob = parts.files.get(&ziplayout::entry_path(n, ent)).and_then(|f| f.blob);
+                match blob {
+                    Some(id) if pol.break_kind == pointer::BREAK_NONE && pol.flush_offsets.is_empty() => {
+                        let s = reuse::stream(id, &p, compress)?;
+                        Cow::Owned(Arc::try_unwrap(s).unwrap_or_else(|s| s.to_vec()))
+                    }
+                    _ => Cow::Owned(compress()?),
+                }
+            }
         }
     };
     Ok((comp, crc, raw.len() as u64))
 }
 
 /// The archive, in memory, from the parts and the pointer's entries.
-pub fn build_docx_bytes(parts: &HashMap<String, Vec<u8>>, entries: &[Entry], profile: Prof, comment: &[u8],
+pub fn build_docx_bytes(parts: &Parts, entries: &[Entry], profile: Prof, comment: &[u8],
                         layout: bool) -> Result<Vec<u8>> {
     // Two entries never share a part: each would be compressed again in full.
     let mut seen = std::collections::HashSet::new();
@@ -133,7 +169,7 @@ pub fn build_docx_bytes(parts: &HashMap<String, Vec<u8>>, entries: &[Entry], pro
     let sizes: Vec<usize> = entries
         .iter()
         .enumerate()
-        .map(|(n, e)| if e.is_dir || e.policy.opaque { 0 } else { parts.get(&ziplayout::entry_path(n, e)).map_or(0, |v| v.len()) })
+        .map(|(n, e)| if e.is_dir || e.policy.opaque { 0 } else { parts.get(&ziplayout::entry_path(n, e)).map_or(0, <[u8]>::len) })
         .collect();
     let threads = if sizes.iter().sum::<usize>() >= PARALLEL_MIN { crate::util::threads() } else { 1 };
     let mut order: Vec<usize> = (0..entries.len()).collect();
@@ -185,7 +221,7 @@ fn wanted_parts(ptr: &Pointer) -> std::collections::HashSet<String> {
 /// resolved in one batch. Nothing else in the tree is opened: the tree is
 /// whatever the pointer's author chose.
 pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collections::HashSet<String>)
-                  -> Result<HashMap<String, Vec<u8>>> {
+                  -> Result<Parts> {
     if wanted.iter().any(|w| w.bytes().filter(|&b| b == b'/').count() > crate::util::MAX_NAME_DEPTH + 4) {
         return Err(Error("an entry name has more folder levels than a parts tree can".into()));
     }
@@ -198,7 +234,8 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
         }
     }
     let odb = repo.odb()?;
-    let mut parts: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut parts: HashMap<String, PartFile> = HashMap::new();
+    let mut large: Option<MutexGuard<'static, ()>> = None;
     let mut pending: Vec<((String, u64), Vec<String>)> = Vec::new();
     // A parts tree is named by the pointer, so by whoever wrote the commit:
     // its depth, its number of files and its bytes are all limited, and a
@@ -218,7 +255,7 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
     #[allow(clippy::too_many_arguments)]
     fn walk(repo: &Repository, odb: &git2::Odb, t: &git2::Tree, prefix: &str, depth: usize, budget: &mut Budget,
             too_big: &dyn Fn() -> Error, wanted: &std::collections::HashSet<String>,
-            folders: &std::collections::HashSet<&str>, parts: &mut HashMap<String, Vec<u8>>,
+            folders: &std::collections::HashSet<&str>, parts: &mut HashMap<String, PartFile>, large: &mut Option<MutexGuard<'static, ()>>,
             pending: &mut Vec<((String, u64), Vec<String>)>,
             place: &mut HashMap<(String, u64), usize>) -> Result<()> {
         for entry in t.iter() {
@@ -238,18 +275,29 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
                 }
                 budget.trees -= 1;
                 let sub = repo.find_tree(entry.id())?;
-                walk(repo, odb, &sub, &format!("{path}/"), depth + 1, budget, too_big, wanted, folders, parts, pending, place)?;
+                walk(repo, odb, &sub, &format!("{path}/"), depth + 1, budget, too_big, wanted, folders, parts, large, pending, place)?;
                 continue;
             }
-            let size = odb.read_header(entry.id())?.0 as u64;
+            let known = reuse::blob(entry.id());
+            let size = match &known {
+                Some(d) => d.len() as u64,
+                None => odb.read_header(entry.id())?.0 as u64,
+            };
             if budget.files == 0 || size > budget.bytes {
                 return Err(too_big());
             }
             budget.files -= 1;
             budget.bytes -= size;
-            let obj = odb.read(entry.id())?;
-            let data = obj.data();
-            match lfs::parse_pointer(data) {
+            wait_if_large(budget.bytes, large);
+            let data = match known {
+                Some(d) => d,
+                None => {
+                    let d = Arc::new(odb.read(entry.id())?.data().to_vec());
+                    reuse::keep_blob(entry.id(), &d);
+                    d
+                }
+            };
+            match lfs::parse_pointer(&data) {
                 Some(ptr) => match place.get(&ptr) {
                     Some(&i) => pending[i].1.push(path),
                     None => {
@@ -258,14 +306,14 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
                     }
                 },
                 None => {
-                    parts.insert(path, data.to_vec());
+                    parts.insert(path, PartFile { data, blob: Some(entry.id()) });
                 }
             }
         }
         Ok(())
     }
     let mut place = HashMap::new();
-    walk(repo, &odb, tree, "", 0, &mut budget, &too_big, wanted, &folders, &mut parts, &mut pending, &mut place)?;
+    walk(repo, &odb, tree, "", 0, &mut budget, &too_big, wanted, &folders, &mut parts, &mut large, &mut pending, &mut place)?;
     if !pending.is_empty() {
         let wanted: Vec<(String, u64)> = pending.iter().map(|(k, _)| k.clone()).collect();
         // an LFS part's bytes are counted where they are copied, once per path
@@ -276,20 +324,28 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
             }
             budget.bytes -= all;
         }
+        wait_if_large(budget.bytes, &mut large);
         let mut contents = lfs::resolve_all(repo, &wanted)?;
-        for ((oid, size), mut paths) in pending {
+        for ((oid, size), paths) in pending {
             let data = contents.remove(&oid).ok_or_else(|| Error(format!("LFS object {oid} could not be fetched")))?;
             if data.len() as u64 != size {
                 return Err(Error(format!("LFS object {oid} is {} bytes, its pointer says {size}", data.len())));
             }
-            let last = paths.pop().unwrap();
+            let data = Arc::new(data);
             for p in paths {
-                parts.insert(p, data.clone());
+                parts.insert(p, PartFile { data: Arc::clone(&data), blob: None });
             }
-            parts.insert(last, data);
         }
     }
-    Ok(parts)
+    Ok(Parts { files: parts, _large: large })
+}
+
+/// Called with the bytes a document may still use, before it reads more.
+/// Nothing else is locked at that moment, so the wait always ends.
+fn wait_if_large(left: u64, large: &mut Option<MutexGuard<'static, ()>>) {
+    if large.is_none() && crate::util::max_parts_bytes().saturating_sub(left) > LARGE_DOCUMENT {
+        *large = Some(ONE_LARGE.lock().unwrap_or_else(|e| e.into_inner()));
+    }
 }
 
 /// The original document from the pointer, or an error; never wrong bytes.

@@ -46,7 +46,7 @@ python -m pytest tests -n auto --zippy <this folder>/target/release --zippy-inst
 
 | Path | Holds |
 |---|---|
-| `src/clean.rs`, `src/smudge.rs`, `src/filter_process.rs` | the filters |
+| `src/clean.rs`, `src/smudge.rs`, `src/reuse.rs`, `src/filter_process.rs` | the filters |
 | `src/pointer.rs` | the pointer format (writer and parser) |
 | `src/profiles.rs`, `src/profiles.json` | compression profiles clean chooses from |
 | `src/deduce.rs`, `src/breaks.rs`, `src/preflate.rs` | reproducing a compressor that no profile matches |

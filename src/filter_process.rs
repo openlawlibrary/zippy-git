@@ -16,7 +16,16 @@ use crate::{clean, log, setup, smudge};
 
 const MAX_PKT_DATA: usize = 65516;
 const MEMORY_BUDGET: i64 = 256 << 20;
-const DELAY_MIN_BYTES: i64 = 64 << 10;
+/// Rebuilding even small documents in parallel is faster from ten on, and no
+/// slower for one (measured with 1, 10, 100 and 20,000 documents).
+const DELAY_MIN_BYTES: i64 = 0;
+/// More threads made a checkout of 20,000 documents slower on 12 CPUs:
+/// they wait for libgit2's lock on the pack files.
+const MAX_DEFAULT_JOBS: usize = 8;
+
+fn default_jobs() -> i64 {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_DEFAULT_JOBS)) as i64
+}
 
 enum Pkt {
     Data(Vec<u8>),
@@ -544,7 +553,7 @@ pub fn main() -> i32 {
             r: reader,
             w: writer,
             repo,
-            jobs: env_int("ZIPPY_JOBS", 1).max(1) as usize,
+            jobs: env_int("ZIPPY_JOBS", default_jobs()).max(1) as usize,
             pool: None,
             delayed: HashMap::new(),
             finished: HashMap::new(),

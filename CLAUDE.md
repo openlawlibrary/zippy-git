@@ -66,6 +66,7 @@ Last full results (2026-12-25, zlib-ng from Cargo): Linux 588 passed, 4 skipped,
 | Log files | In the working tree, where people see them; not in `.git/`. |
 | Uninstall | Prints how to clean other repositories by hand; no list of repositories is kept. |
 | Plain documents in history | Left as they are until edited; `git zippy convert` on request. |
+| Checkout threads | On by default, up to 8 (`ZIPPY_JOBS`). Parts that documents share are read and compressed once per command (`src/reuse.rs`). What is left is unpacking and compressing, and libgit2's process-wide lock on pack files; only worker processes would avoid the lock (about 15% more, not done). |
 | `git zippy verify REV` | Reads today's `.gitattributes`, not those of REV. |
 | Performance | No faster clean was found that keeps the pointers. The cost is the compressor search in documents no profile matches. On Windows, antivirus scanning of new files adds as much again. |
 

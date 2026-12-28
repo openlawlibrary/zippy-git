@@ -34,7 +34,9 @@ Only parts listed in `zippy-lfs` go to LFS, matched by name. A huge XML part, su
 
 ## Performance
 
-One filter process serves a whole git command, and handles documents one at a time. Checking a document out is cheap; adding one costs more, because clean has to work out how each part was compressed, and most when no profile fits and it has to search. A first `git add` of tens of thousands of documents takes minutes. Checkout can rebuild documents in parallel (`ZIPPY_JOBS`), which is off by default.
+One filter process serves a whole git command. Adding a document costs more than checking it out, because clean has to work out how each part was compressed, and most when no profile fits and it has to search. A first `git add` of tens of thousands of documents takes minutes.
+
+A checkout reads each document's parts and compresses them again, on up to 8 threads (`ZIPPY_JOBS`). That is slower than Git LFS, which keeps a finished copy of every document and only copies it: switching to a branch with 20,000 documents that the current branch doesn't have takes about half a minute on a laptop. Between branches that share most documents, git only asks for those that differ. If you often switch to a branch without the documents, give it a folder of its own with [`git worktree add`](https://git-scm.com/docs/git-worktree), and the documents stay in place.
 
 LFS parts missing from the local store are fetched with one `git lfs smudge` process each. The first one runs alone: if git-lfs has no login for the server, the others are not started.
 

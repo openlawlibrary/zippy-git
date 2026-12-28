@@ -16,7 +16,7 @@ pub const STREAM_CHUNK: usize = 1 << 16;
 pub type Sink<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
 
 /// What the compressor does besides compressing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flush {
     /// Nothing: compress, finish.
     None,
@@ -30,7 +30,7 @@ pub enum Flush {
 /// One compressor: everything that decides the bytes it writes. A profile is
 /// data; `spec()` is its text in a pointer, `name` only a label for
 /// people (profiles.json, logs, `git zippy profiles`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Profile {
     /// From profiles.json; "" for a profile read from a pointer that the
     /// table does not list.

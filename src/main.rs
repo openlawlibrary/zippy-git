@@ -38,6 +38,7 @@ mod patch;
 mod pointer;
 mod preflate;
 mod profiles;
+mod reuse;
 mod setup;
 mod smudge;
 mod track;
