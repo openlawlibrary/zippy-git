@@ -61,6 +61,7 @@ Last full results (2026-12-25, zlib-ng from Cargo): Linux 588 passed, 4 skipped,
 | Topic | Decision |
 |---|---|
 | Platforms | Linux x86-64 and Windows x86-64 (MSVC). Others are untested. |
+| Downloads | One archive per system with an install script, for the current user, like git-lfs. Linux is built for glibc 2.28 with `cargo zigbuild` and stripped, the symbols are a separate file; Windows has the C++ runtime built in (`packaging/`). |
 | Repositories | SHA-1 only. |
 | Partial clones, `git push --mirror` from a working clone | Refused, not supported. |
 | Log files | In the working tree, where people see them; not in `.git/`. |
@@ -78,13 +79,12 @@ Waiting for the owner:
 |---|---|
 | Tests: move them here? | Yes. One change then holds code, docs and tests, and CI needs one checkout. The suite only runs `git` and `git zippy`, so it does not depend on the Python code. |
 | CI | GitHub Actions on Linux and Windows: `cargo test` and the suite. Easiest after the tests move. |
-| Binary size on Linux | 24.5 MB, 3.6 MB stripped. Ship the stripped binary and keep the symbols as a separate file, as Windows does with the `.pdb`. |
 | `tools/parity.py`, `tools/q1.py` | Remove. The first compares with Python pointers, which have another format now; the second answered a question that is settled. |
 | Message when a hook cannot find `git-zippy` | Say which program is missing and how to remove the hook, as git-lfs does. Today the hook only fails. |
 
 To do, no decision needed:
 
-- Packaging: release binaries for both platforms, so users need no compiler.
+- Releases: publish the downloads that `packaging/build.py` makes (GitHub Actions on a tag), then link them in `docs/how-to/install.md`. Later: signing the Windows program, winget, `.deb`/`.rpm`.
 - Profiles for Google Docs, Apple Pages, WPS and OnlyOffice: no sample documents yet. They work through the slower tiers.
 - `git zippy forget`: remove a document from history. The container's commits are cumulative, so each one since the document was added has to be rewritten, and other clones must not bring it back.
 - Clones download every version of every document. Option: fetch parts trees by id when a checkout needs them; GitHub's support for that is not checked.

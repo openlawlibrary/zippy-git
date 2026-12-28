@@ -1,0 +1,42 @@
+# How to build the downloads
+
+This guide shows you how to make the files people install zippy-git from. You run the same script once on Linux and once on Windows; each system builds its own download.
+
+## Before you start
+
+You need what [installing from source](install.md#install-from-source) needs, and Python 3.12 or newer. On Linux also `objcopy` (package `binutils`) and:
+
+```bash
+pip install cargo-zigbuild ziglang
+```
+
+They build for glibc 2.28, so the program also runs on Linux systems older than yours.
+
+## Build
+
+```bash
+python packaging/build.py
+```
+
+The result is in `dist/`:
+
+| File | Holds |
+|---|---|
+| `zippy-git-<version>-linux-x64.tar.gz` | `git-zippy`, `install.sh`, a readme and the licences |
+| `zippy-git-<version>-windows-x64.zip` | `git-zippy.exe`, `install.cmd`, `install.ps1`, a readme and the licences |
+| `...-symbols.*` | debug symbols, to read a crash report; users don't need them |
+| `SHA256SUMS` | a checksum for each of these files that is in `dist/` |
+
+The version comes from `Cargo.toml`. `THIRD-PARTY-LICENSES.txt` is collected from the packages in `Cargo.lock` at each build.
+
+To have one `SHA256SUMS` for both systems, copy the Windows files into `dist/` on Linux and run `python packaging/build.py --no-build`.
+
+## Test
+
+```bash
+python packaging/test_download.py
+```
+
+This installs from the newest download in `dist/` with a temporary home folder, stores and restores a document, and upgrades. Your own git settings and `PATH` stay as they are.
+
+Run the black-box suite against the unpacked program too (see the [README](../../README.md#documentation-and-tests)): it is built with other settings than `cargo build` uses.

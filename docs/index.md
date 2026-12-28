@@ -23,6 +23,7 @@ zippy-git is a git extension that stores zip-based documents (`.docx`, `.odt`, `
 - [How to store documents committed without zippy-git unpacked](how-to/convert-documents-committed-without-zippy.md)
 - [How to add a compression profile](how-to/add-a-compression-profile.md)
 - [How to uninstall zippy-git](how-to/uninstall.md)
+- [How to build the downloads](how-to/build-the-downloads.md)
 
 ## Reference: look something up
 

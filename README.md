@@ -2,6 +2,10 @@
 
 A git extension that stores zip-based documents (`.docx`, `.odt`, `.epub`) unpacked in git and rebuilds them byte for byte at checkout. One binary: it is the `git zippy` command, the clean/smudge filter and what the git hooks call.
 
+## Install
+
+One download per system, with an install script: see [docs/how-to/install.md](docs/how-to/install.md). `python packaging/build.py` makes them ([how](docs/how-to/build-the-downloads.md)).
+
 ## Build
 
 Needs Rust 1.89 or newer, a C compiler and CMake. Everything else (libgit2, zlib, zlib-ng, bzip2, xz, preflate-rs) is built in and linked statically.
@@ -52,7 +56,8 @@ python -m pytest tests -n auto --zippy <this folder>/target/release --zippy-inst
 | `src/deduce.rs`, `src/breaks.rs`, `src/preflate.rs` | reproducing a compressor that no profile matches |
 | `src/container.rs` | parts container, hooks, `verify`, `sync`, `prune` |
 | `src/setup.rs`, `src/track.rs`, `src/main.rs` | set-up, `.gitattributes`, the command line |
+| `packaging/` | the downloads: build script, install scripts and their tests |
 
 ## License
 
-Apache-2.0, see `LICENSE`. The binary links libgit2 (GPLv2 with linking exception), zlib, zlib-ng, bzip2, xz and preflate-rs; their licences apply to those parts.
+Apache-2.0, see `LICENSE`. The binary links libgit2 (GPLv2 with linking exception), zlib, zlib-ng, bzip2, xz, preflate-rs and, through it, cabac (LGPL-3.0-or-later); their licences apply to those parts. The downloads carry all of them in `THIRD-PARTY-LICENSES.txt`.

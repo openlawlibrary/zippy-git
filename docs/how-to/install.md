@@ -9,12 +9,33 @@ Install zippy-git on **every** machine that adds or changes documents. A machine
 You need:
 
 - git 2.11 or newer (older versions work, but start one process per document); `git zippy checkout` needs git 2.25
-- Rust 1.89 or newer (`cargo`), a C compiler and CMake, to build the binary (on Windows, Visual Studio Build Tools has both the compiler and CMake). They are not needed to run it
-- Git LFS, if your repositories keep images in LFS
+- Linux on x86-64 with glibc 2.28 or newer (Ubuntu 20.04, Debian 10, RHEL 8 and later), or 64-bit Windows 10 or newer
+- Git LFS, if your repositories keep images in LFS (Git for Windows includes it)
 
-Nothing else: zlib, zlib-ng and the fallback compressor are compiled into the binary. Linux and Windows (MSVC toolchain) are built and tested.
+Nothing else: zlib, zlib-ng and the fallback compressor are compiled into the binary.
 
-## Install
+## Install from a download
+
+There is one download per system: `zippy-git-<version>-linux-x64.tar.gz` and `zippy-git-<version>-windows-x64.zip`. They are not published yet; until then, [build them](build-the-downloads.md) or install from source.
+
+On **Linux**:
+
+```bash
+tar xzf zippy-git-0.1.0-linux-x64.tar.gz
+zippy-git-0.1.0/install.sh
+```
+
+This copies `git-zippy` to `~/.local/bin` and runs `git zippy install`, which configures git for your user. If `~/.local/bin` is not on your `PATH`, the script prints the line to add. With `sudo` it installs to `/usr/local/bin` for everyone, and each user then runs `git zippy install` once. `--dir DIR` picks another folder.
+
+On **Windows**: unpack the whole `.zip` (right-click, *Extract All*), double-click `install.cmd`, then open a new terminal. This copies `git-zippy.exe` to `%LOCALAPPDATA%\Programs\zippy-git`, adds that folder to your `PATH` and runs `git zippy install`. It needs no administrator rights. The program is not signed, so Windows may warn about an unknown publisher. `install.cmd -Dir DIR`, from a terminal, picks another folder.
+
+If you use both Windows and WSL, install both: each has its own git.
+
+Then [check the result](#check-the-result).
+
+## Install from source
+
+You also need Rust 1.89 or newer (`cargo`), a C compiler and CMake (on Windows, Visual Studio Build Tools has both the compiler and CMake).
 
 1. Get the source and build the binary:
 
@@ -42,13 +63,13 @@ Nothing else: zlib, zlib-ng and the fallback compressor are compiled into the bi
 
    This writes the filter configuration to `~/.gitconfig`, naming the binary by its full path. To configure only the repository you are in, add `--local`.
 
-4. Check the result:
+## Check the result
 
-   ```bash
-   git zippy env
-   ```
+```bash
+git zippy env
+```
 
-   No line should say `MISSING` (`git-lfs` may, if you don't use LFS). `zlib-ng` should be 2.2.5, and `fallback` should name `preflate-rs/0.7.6`.
+No line should say `MISSING` (`git-lfs` may, if you don't use LFS). `zlib-ng` should be 2.2.5, and `fallback` should name `preflate-rs/0.7.6`.
 
 ## If you use Git LFS
 
@@ -60,7 +81,9 @@ zippy-git never overwrites a `post-commit` or `pre-push` hook it didn't write (o
 
 ## If you upgrade or move the binary
 
-The filter configuration and the hooks name the binary by its path. After building in the same place, nothing is needed. If the binary is now somewhere else, run `git zippy install` again with the new one; each repository rewrites its hooks the next time the filter runs in it.
+To upgrade from a download, unpack the newer one and run its install script: it replaces the program in place, also while git is using it.
+
+The filter configuration and the hooks name the binary by its path. After installing or building in the same place, nothing is needed. If the binary is now somewhere else, run `git zippy install` again with the new one; each repository rewrites its hooks the next time the filter runs in it.
 
 ## Related
 

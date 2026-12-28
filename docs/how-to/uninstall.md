@@ -28,6 +28,6 @@ git commit -m "Stop storing documents with zippy-git"
 git zippy uninstall
 ```
 
-This removes the configuration from `~/.gitconfig`. Run it inside a repository to also remove that repository's hooks and refspecs. It cannot reach other repositories: their hooks stay and fail every push once the binary is gone, so run `git zippy uninstall --local` in each first. Then delete the binary from your `PATH`.
+This removes the configuration from `~/.gitconfig`. Run it inside a repository to also remove that repository's hooks and refspecs. It cannot reach other repositories: their hooks stay and fail every push once the binary is gone, so run `git zippy uninstall --local` in each first. Then delete the binary: `~/.local/bin/git-zippy` on Linux, or on Windows the folder `%LOCALAPPDATA%\Programs\zippy-git`, which you also remove from your `PATH`.
 
 > **Caution:** Without zippy-git, repositories that track documents check out pointer files instead of documents, and `git status` may show them as modified. Uninstall only on machines that no longer work with those repositories.
