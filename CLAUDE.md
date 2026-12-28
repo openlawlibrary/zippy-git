@@ -79,7 +79,6 @@ Waiting for the owner:
 |---|---|
 | Tests: move them here? | Yes. One change then holds code, docs and tests, and CI needs one checkout. The suite only runs `git` and `git zippy`, so it does not depend on the Python code. |
 | CI | GitHub Actions on Linux and Windows: `cargo test` and the suite. Easiest after the tests move. |
-| `tools/parity.py`, `tools/q1.py` | Remove. The first compares with Python pointers, which have another format now; the second answered a question that is settled. |
 | Message when a hook cannot find `git-zippy` | Say which program is missing and how to remove the hook, as git-lfs does. Today the hook only fails. |
 
 To do, no decision needed:
