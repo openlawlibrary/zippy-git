@@ -59,7 +59,7 @@ The tests are described in `tests/README.md`. They run the finished program. Uni
 - Run it a second time with `ZIPPY_TEST_AUTOCRLF=true`. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
 - Cover every change with a test, and see that test fail without the change.
 
-Last full results (2026-12-29): Linux 605 passed, with `core.autocrlf` false and true; Windows 575, with true (30 tests need Linux); unit tests 92 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
+Last full results (2026-12-29): Linux 605 passed, with `core.autocrlf` false and true; Windows 575, with true (30 tests need Linux); unit tests 93 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
 
 ## 3. Rules that must hold
 
@@ -71,6 +71,7 @@ Last full results (2026-12-29): Linux 605 passed, with `core.autocrlf` false and
 - **Every pointer version ever released stays readable.** The golden documents in the test suite check this.
 - **Profiles are append-only** (`docs/how-to/add-a-compression-profile.md`).
 - **A push publishes parts before the branch**, and only parts of the commits being pushed. `refs/zippy/staged` and `refs/zippy/local` never leave the clone.
+- **Calls go one way:** `cli` → `integration` → `document` → `storage` → `compression` → the single files in `src/`. A command or a filter brings two of them together (`filter_process::after_clean`, `cli::parts::pre_push`), not the lower one. The one exception: `storage` reads pointers (`document::pointer`).
 - Windows is a first-class platform: paths with spaces, `core.autocrlf=true`, Git Bash and GUI clients.
 
 ## 4. Decided, do not reopen without a new reason
@@ -99,6 +100,18 @@ Waiting for the owner:
 | CI: a minimum for coverage | 98% of lines (`--fail-under-lines 98`); it is 99% now. |
 | Real documents in the public tests | A small set by many different programs, changed so that it can be published. The generated documents only imitate four. Which ones, and what to change in them, is open. |
 | Message when a hook cannot find `git-zippy` | Say which program is missing and how to remove the hook, as git-lfs does. Today the hook only fails. |
+
+Proposed for the next release:
+
+- **Built-in profiles for SharePoint's other settings.** Parts that SharePoint writes with zlib level 1 and memLevel 7 or 8 match no profile, so the compressor search runs for each. With these in `profiles.json` the search stays, but is rarely needed: adding 160 such documents took 4.3 s without the search and 14.3 s with it.
+  - Most of these parts end with a sync flush (`events=<n>S`): `"flush": "sync"` describes them already, so that is only new entries.
+  - About a third end with a partial and a sync flush (`events=<n>PS`): that needs a new value of `flush` and new profile text, which builds from before cannot read. After 0.1.0 is released that is a new pointer version.
+  - Documents with such parts get another pointer when they are next added in full. Append the entries, check that no other golden pointer changes, and measure with `cargo perf` and real documents.
+- **A repository's own profiles.** `profiles.json` is built into the program, so a new profile needs a new build. A committed file, for example `.zippy-profiles.json` in the format of `profiles.json`, would add profiles to one repository without that. It stays JSON for this reason.
+  - Everybody on the same commit has the same list, so clean stays deterministic. Checkout does not need the file: a pointer holds the settings themselves.
+  - Built-in profiles come first, so documents that match one keep their pointers. The others can get a new pointer when they are next added.
+  - The file comes from the repository, so it is checked as strictly as a pointer, with a limit on its size and number of entries. A mistake in it is reported and must not stop a commit.
+  - Open: which version of the file counts while it is being changed or merged (working tree or index), and its name.
 
 To do, no decision needed:
 

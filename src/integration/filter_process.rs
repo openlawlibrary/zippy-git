@@ -553,12 +553,22 @@ impl<R: Read, W: Write> Filter<R, W> {
     fn finish(&mut self) {
         self.pool = None;
         self.results.close();
-        clean::record_new_trees(&self.repo);
-        util::best_effort(container::fold_tracking(&self.repo));
+        after_clean(&self.repo);
         if !self.failures.is_empty() {
             eprint!("{}", smudge::failure_report(&self.failures));
         }
     }
+}
+
+/// After the last document of a command: keep the parts that clean stored, and
+/// say so when no hook is there to publish them.
+pub fn after_clean(repo: &Repository) {
+    if clean::record_new_trees(repo)
+        && let Some(folder) = repo.workdir()
+    {
+        setup::warn_if_hooks_inactive(folder);
+    }
+    util::best_effort(container::fold_tracking(repo));
 }
 
 /// Spill folders a killed filter left behind (whole documents inside):

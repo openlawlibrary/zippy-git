@@ -1,12 +1,10 @@
 //! What the post-commit and pre-push hooks do.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::{env, result, slice};
 
 use git2::{Commit, Oid, Repository};
 
-use crate::integration::setup;
 use crate::storage::container::local::{tidy_staged, update_local};
 use crate::storage::container::publish::{SYNC_ENV, publish, push_url, safe_remote};
 use crate::storage::container::refs::ref_names;
@@ -97,13 +95,14 @@ fn pushed_refs(lines: &[String]) -> Result<Vec<PushedRef<'_>>> {
     Ok(refs)
 }
 
+/// Whether this push is the one `publish` makes to send the container: git
+/// runs the hook for it too, and there is nothing to do.
+pub fn own_push() -> bool {
+    env::var_os(SYNC_ENV).is_some_and(|value| !value.is_empty())
+}
+
 /// Before git sends the branch: publish the pushed commits' trees, push the container.
 pub fn pre_push(repo: &Repository, remote: &str, lines: &[String]) -> Result<()> {
-    if env::var_os(SYNC_ENV).is_some_and(|value| !value.is_empty()) {
-        return Ok(());
-    }
-    let wd = repo.workdir().map_or_else(|| env::current_dir().unwrap_or_default(), Path::to_path_buf);
-    setup::add_refspecs(&wd);
     util::best_effort(fold_tracking(repo));
     let refs = pushed_refs(lines)?;
     let private: Vec<&str> = refs

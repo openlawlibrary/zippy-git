@@ -17,7 +17,7 @@ mod trees;
 mod verify;
 
 pub use fetch::{FETCH_NOW_ENV, ONE_DOCUMENT, fetch_for_tree};
-pub use hooks::{post_commit, pre_push};
+pub use hooks::{own_push, post_commit, pre_push};
 pub use local::record_staged;
 pub use prune::prune;
 pub use sync::{SYNCING, sync_command};

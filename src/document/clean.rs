@@ -19,7 +19,6 @@ use git2::{ObjectType, Oid, Repository};
 use crate::document::clean::plan::{Plan, PointerPlan, plan_document, pointer_entries};
 use crate::document::clean::tree::{split_matches, write_tree};
 use crate::document::{cache, pointer, smudge, ziplayout};
-use crate::integration::setup;
 use crate::storage::{container, lfs};
 use crate::text;
 use crate::util::{self, Error, Result, sha256_hex};
@@ -366,10 +365,11 @@ pub fn clean_bytes(repo: &Repository, path: &str, docx: &[u8]) -> result::Result
 }
 
 /// Add `NEW_TREES` to refs/zippy/staged; a failure costs only the protection.
-pub fn record_new_trees(repo: &Repository) {
+/// Returns whether there were any.
+pub fn record_new_trees(repo: &Repository) -> bool {
     let trees: Vec<(String, String)> = mem::take(&mut *util::lock(&NEW_TREES));
     if trees.is_empty() {
-        return;
+        return false;
     }
     if let Err(err) = container::record_staged(repo, &trees) {
         warning!("could not record {} parts tree(s) in refs/zippy/staged: {}", trees.len(), err);
@@ -378,9 +378,7 @@ pub fn record_new_trees(repo: &Repository) {
             trees.len()
         );
     }
-    if let Some(wd) = repo.workdir() {
-        setup::warn_if_hooks_inactive(wd);
-    }
+    true
 }
 
 #[cfg(test)]

@@ -116,7 +116,7 @@ pub fn fold_tracking(repo: &Repository) -> Result<()> {
     let file = folder.join("folded");
     // A plain 'git fetch' moves a tracking ref without zippy running, and
     // two of them in a row would leave the container in between unheld. Set
-    // up keeps a ref log for these refs (setup::add_refspecs): every
+    // up keeps a ref log for these refs (`setup::add_refspecs`): every
     // container the ref has named since the last fold is folded.
     let logs: Vec<PathBuf> = tips
         .iter()

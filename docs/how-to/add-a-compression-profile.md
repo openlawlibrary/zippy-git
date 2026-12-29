@@ -39,12 +39,12 @@ Append to the `profiles` list in `src/compression/profiles.json`:
 
 Append; do not insert or reorder. Clean tries profiles in list order, so a new entry in the middle can change which pointer an existing document gets.
 
-A table with a duplicate name, two entries for the same compressor, an unknown key or an out-of-range value is refused: `cargo test` fails, and the binary stops with the reason when it loads the table.
+A table with a duplicate name, two entries for the same compressor, an unknown key or an out-of-range value is refused: `cargo suite` fails, and the binary stops with the reason when it loads the table.
 
 ## 3. Check it
 
 ```bash
-cargo build --release && cargo test --release
+cargo build --release && cargo suite
 git zippy profiles          # the new line: zlib-4-8-15-0   acme-writer
 ```
 
@@ -52,10 +52,10 @@ Add the sample again with `ZIPPY_FULL_CLEAN=1 git add --renormalize sample.docx`
 
 ## 4. Pin it with a golden pointer
 
-The tests live in the [`docx-git-extension-python`](https://github.com/openlawlibrary/docx-git-extension-python) repository. There, add a case to `CASES` in `tests/integration/test_golden.py` that builds a document the way the program does (see `_sharepoint_like` for a pattern; never commit a real document), then:
+Make a document that is compressed the way the program does it, but with content of your own: never commit a real one. Save it as `tests/golden/1.0/acme_writer/document.docx`, add `acme_writer` to `golden_tests!` in `tests/suite/golden.rs`, in alphabetical order, then:
 
 ```bash
-pytest tests/integration/test_golden.py --zippy <build dir> --zippy-install="" --update-golden
+ZIPPY_UPDATE_GOLDEN=1 cargo suite golden::
 git status tests/golden      # only your new case may appear
 ```
 

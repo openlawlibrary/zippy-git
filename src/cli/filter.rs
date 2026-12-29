@@ -5,7 +5,7 @@ use std::io::{self, Read as _, Write as _};
 use std::sync::atomic;
 
 use crate::document::{clean, pointer, smudge};
-use crate::integration::setup;
+use crate::integration::{filter_process, setup};
 use crate::storage::container;
 use crate::text;
 use crate::{git, log, util};
@@ -49,8 +49,7 @@ pub fn clean(file: Option<&str>) -> i32 {
     setup::ensure_repo(&git::workdir(&repo));
     match clean::clean_bytes(&repo, path, &data) {
         Ok(out) => {
-            clean::record_new_trees(&repo);
-            util::best_effort(container::fold_tracking(&repo));
+            filter_process::after_clean(&repo);
             let mut so = io::stdout().lock();
             if so.write_all(&out).and_then(|()| so.flush()).is_err() {
                 return 1;

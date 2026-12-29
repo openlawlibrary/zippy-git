@@ -5,7 +5,7 @@ use std::sync::atomic;
 use super::filter::read_stdin;
 use super::repo_dir;
 use crate::git;
-use crate::integration::track;
+use crate::integration::{setup, track};
 use crate::storage::container;
 use crate::text;
 use crate::util::Result;
@@ -68,6 +68,11 @@ pub fn post_commit() -> Result<i32> {
 pub fn pre_push(args: &[String]) -> Result<i32> {
     let repo = git::discover()?;
     let input = String::from_utf8_lossy(&read_stdin()).into_owned();
+    if container::own_push() {
+        return Ok(0);
+    }
+    // a remote added since the set-up is missing the parts at a fetch
+    setup::add_refspecs(&git::workdir(&repo));
     let lines: Vec<String> = input.lines().map(str::to_owned).collect();
     container::pre_push(&repo, args.first().map_or("origin", String::as_str), &lines)?;
     Ok(0)

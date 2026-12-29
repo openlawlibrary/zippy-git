@@ -53,6 +53,7 @@ The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides
 | `src/compression/` | which compressor wrote a part: known programs (`profiles`), a search (`deduce`, `breaks`), corrections (`preflate`) |
 | `src/storage/` | where parts are kept: the container in git, with its hooks, `verify`, `sync` and `prune`; Git LFS |
 | `src/integration/` | how git calls zippy: set-up, `.gitattributes`, the filter process |
+| the other files in `src/` | what all of these use: running git (`git`), text for people (`text`), limits, threads, the log |
 | `benches/` | `cargo perf`, which compares the speed of two versions |
 | `tests/` | the test suite and the saved documents it compares with |
 | `packaging/` | the downloads: build script, install scripts and their tests |
