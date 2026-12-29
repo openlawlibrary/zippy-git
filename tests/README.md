@@ -19,7 +19,7 @@ Environment variables, so they work with every form of the command:
 | Variable | Default | |
 |---|---|---|
 | `ZIPPY_BIN` | the program cargo built | test another `git-zippy`, for example an unpacked download |
-| `ZIPPY_CORPUS` | none | a folder with your own documents to test as well. Never commit them. |
+| `ZIPPY_CORPUS` | none | a folder with your own documents to test, or measure, as well. Never commit them. |
 | `ZIPPY_TEST_AUTOCRLF` | `false` | `core.autocrlf` everywhere; `true` is the usual setting on Windows |
 | `ZIPPY_TEST_TIMEOUT` | `600` | seconds one git command may take |
 | `ZIPPY_TEST_SEEDS`, `ZIPPY_TEST_STEPS` | `3`, `15` | random scenarios: how many, and how long |
@@ -47,9 +47,28 @@ Some fifteen lines stay red on purpose: checks of zippy's own work that only a b
 
 A line that ran is not a line that was checked.
 
+## Performance
+
+```bash
+cargo perf                              # the code as it is now, against origin/main
+cargo perf --old v0.1.0                 # against another commit, tag or branch
+cargo perf --old HEAD --rounds 2        # what you have not committed, quickly
+ZIPPY_CORPUS=~/documents cargo perf     # with your own documents
+```
+
+`cargo perf` builds the older version, then lets both versions do the same session in turn, five times each: add documents, add some whose compressor is unknown, add after an edit, checkout, `verify`, `status`, push and clone. It takes a minute or two on Linux and about seven on Windows, and longer the first time it builds a version. It fails when a step is more than 20% slower or needs 20% more memory (memory on Linux only), after measuring a second time to be sure. `cargo perf --help` lists the options.
+
+- The fastest of the runs counts. Compared with itself on a quiet laptop, a program stayed within 5% on Linux and 13% on Windows. Close other programs, and use mains power.
+- No times are saved for later comparisons: they are only worth something next to others from the same computer and hour. Many small slowdowns stay under the limit, so before a release compare with the last one.
+- It also says whether both versions write the same pointers. If not, that has to be on purpose.
+- The documents are generated (`benches/perf/documents.rs`), with sizes and producers like a large real collection. Their times say whether zippy became slower, not how long your documents take.
+- The numbers are saved in `target-perf/results.jsonl`, without the names of any documents.
+
+An accepted slowdown needs no exception: once it is on `main`, it is what the next version is compared with.
+
 ## CI
 
-`.github/workflows/ci.yml` runs for every pull request and every push to `main`: format and lint, a build with the oldest Rust that `Cargo.toml` promises, `cargo suite` on Linux and Windows, and coverage. The coverage table is on the run's summary page, and the pages with the lines are its `coverage` download.
+`.github/workflows/ci.yml` runs for every pull request and every push to `main`: format and lint, a build with the oldest Rust that `Cargo.toml` promises, `cargo suite` on Linux and Windows, coverage, and `cargo perf` against the version before, on both systems. The speed table is on the run's summary page; it does not fail the run yet, until we know how much GitHub's machines vary. The coverage table is on the run's summary page, and the pages with the lines are its `coverage` download.
 
 ## What is tested where
 
@@ -65,6 +84,7 @@ A line that ran is not a line that was checked.
 | `failures` | what stands around zippy fails: git or git-lfs is missing, a file is locked, the disk is full |
 | `settings` | the search cache, the logs, searches and checks turned off, `lfs.storage` |
 | `limits`, `messages`, `remotes` | bounds on memory and time; what is printed and logged; what goes to a remote and what is taken from it |
+| `perf` | `cargo perf` itself: it notices a slower program |
 | `lfs_login` | an LFS server that wants a login |
 | `random_operations` | random user actions, with every check after each step |
 | `known_gaps` | known problems. A test here fails once its problem is solved: move it then. |

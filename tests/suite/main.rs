@@ -59,6 +59,7 @@ mod local_ref;
 mod messages;
 mod parallel_checkout;
 mod partial_clone;
+mod perf;
 mod plain_documents;
 mod random_operations;
 mod remotes;

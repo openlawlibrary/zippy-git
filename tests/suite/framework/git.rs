@@ -109,8 +109,7 @@ impl Cmd {
         self
     }
 
-    /// The command itself, for a test that talks to the running process.
-    #[cfg(unix)]
+    /// The command itself, for who talks to the running process or measures it.
     pub fn into_command(self) -> Command {
         self.command
     }
@@ -173,6 +172,11 @@ impl Repo {
         let path = path.into();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         Repo { path, name, vars: None, extra: Extra::default() }
+    }
+
+    /// Another folder, with the same variables for its commands.
+    pub fn beside(&self, path: impl Into<PathBuf>) -> Self {
+        Repo { vars: self.vars.clone(), extra: self.extra.clone(), ..Repo::new(path) }
     }
 
     /// Before ENV is ready.

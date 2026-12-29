@@ -20,6 +20,8 @@ pub struct Deflate {
     pub memlevel: i32,
     pub wbits: i32,
     pub strategy: i32,
+    /// good, lazy, nice, chain: what `deflateTune` takes, where the level is not enough.
+    pub tune: Option<[i32; 4]>,
     /// Flush (with `flush`) after every so many bytes; 0 never.
     pub flush_every: usize,
     pub flush: i32,
@@ -27,8 +29,16 @@ pub struct Deflate {
     pub tail: &'static str,
 }
 
-pub const DEFLATE: Deflate =
-    Deflate { level: 6, memlevel: 8, wbits: -15, strategy: 0, flush_every: 0, flush: libz_sys::Z_FULL_FLUSH, tail: "" };
+pub const DEFLATE: Deflate = Deflate {
+    level: 6,
+    memlevel: 8,
+    wbits: -15,
+    strategy: 0,
+    tune: None,
+    flush_every: 0,
+    flush: libz_sys::Z_FULL_FLUSH,
+    tail: "",
+};
 
 impl Deflate {
     pub fn run(&self, data: &[u8]) -> Vec<u8> {
@@ -45,6 +55,10 @@ impl Deflate {
                 size_of::<libz_sys::z_stream>() as c_int,
             );
             assert_eq!(rc, libz_sys::Z_OK, "deflateInit2");
+            if let Some([good, lazy, nice, chain]) = self.tune {
+                let rc = libz_sys::deflateTune(&raw mut *s, good, lazy, nice, chain);
+                assert_eq!(rc, libz_sys::Z_OK, "deflateTune");
+            }
             let mut out = Vec::new();
             let step = if self.flush_every > 0 { self.flush_every } else { data.len().max(1) };
             for (k, piece) in data.chunks(step).enumerate() {

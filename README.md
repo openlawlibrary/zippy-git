@@ -17,7 +17,7 @@ cargo build --release
 cargo suite
 ```
 
-Before a commit, format with `cargo fmt` and check with `cargo clippy --all-targets -- -D warnings`.
+Before a commit, format with `cargo fmt` and check with `cargo clippy --all-targets --features fault-injection -- -D warnings`.
 
 Put `target/release/git-zippy` on your `PATH`, then:
 
@@ -40,7 +40,7 @@ git commit -m "Add report"
 
 ## Documentation and tests
 
-The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides, reference and explanation. Known limitations: [docs/explanation/limitations.md](docs/explanation/limitations.md).
+The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides, reference and explanation. Known limitations: [docs/explanation/limitations.md](docs/explanation/limitations.md). What changed between versions: [CHANGELOG.md](CHANGELOG.md).
 
 `cargo suite` runs every test: the unit tests, and the suite in [`tests/`](tests/README.md), which drives the finished program through `git` and `git zippy` only. It needs git-lfs and takes about a minute on Linux.
 
@@ -53,6 +53,7 @@ The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides
 | `src/compression/` | which compressor wrote a part: known programs (`profiles`), a search (`deduce`, `breaks`), corrections (`preflate`) |
 | `src/storage/` | where parts are kept: the container in git, with its hooks, `verify`, `sync` and `prune`; Git LFS |
 | `src/integration/` | how git calls zippy: set-up, `.gitattributes`, the filter process |
+| `benches/` | `cargo perf`, which compares the speed of two versions |
 | `tests/` | the test suite and the saved documents it compares with |
 | `packaging/` | the downloads: build script, install scripts and their tests |
 

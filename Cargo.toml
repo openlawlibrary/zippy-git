@@ -15,6 +15,12 @@ repository = "https://github.com/openlawlibrary/zippy-git"
 name = "git-zippy"
 path = "src/main.rs"
 
+[[bench]]
+# `cargo perf`: a program of its own, not Rust's benchmark harness
+name = "perf"
+path = "benches/perf/main.rs"
+harness = false
+
 [features]
 # For the test suite only: ZIPPY_DEBUG_FAIL makes a named step fail or panic.
 # Never in a release build; `cargo suite` builds it into target-test.

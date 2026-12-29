@@ -5,3 +5,6 @@ suite = "test --release --features fault-injection --target-dir target-test --no
 # `cargo coverage`: every test again, and which lines of src/ they ran, as
 # target/llvm-cov/html/index.html. Needs `cargo install cargo-llvm-cov`.
 coverage = "llvm-cov --release --features fault-injection --no-fail-fast --ignore-filename-regex tests.rs --html"
+# `cargo perf`: is this version slower than another one? See tests/README.md.
+# In its own folder too: `cargo bench` would replace target/release/git-zippy.
+perf = "bench --bench perf --target-dir target-perf --"

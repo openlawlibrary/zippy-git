@@ -29,6 +29,7 @@ Needs Rust 1.89 or newer, a C compiler and CMake.
 cargo build --release
 cargo suite            # every test; one file: cargo suite branches::
 cargo coverage         # the lines of src/ that no test runs; needs cargo-llvm-cov
+cargo perf             # slower than origin/main? See tests/README.md, "Performance"
 ```
 
 Before every commit, both without a complaint:
@@ -40,7 +41,7 @@ cargo clippy --all-targets --features fault-injection -- -D warnings
 
 Run clippy on Windows too when code for Windows changed, and once without `--features fault-injection` when `debug_fail` did.
 
-CI (`.github/workflows/ci.yml`) runs both, the suite on Linux and Windows, and coverage. Its Rust version is fixed there; raise it by hand. It also builds with the oldest version that `Cargo.toml` names (`rust-version`), so a newer library function fails there.
+CI (`.github/workflows/ci.yml`) runs both, the suite on Linux and Windows, coverage, and `cargo perf` against the version before (reports only). Its Rust version is fixed there; raise it by hand. It also builds with the oldest version that `Cargo.toml` names (`rust-version`), so a newer library function fails there.
 
 All of clippy's rules are on. The few that are off for the whole program are listed in `src/main.rs`, each with its reason. Elsewhere:
 
@@ -95,10 +96,12 @@ Waiting for the owner:
 |---|---|
 | CI: licences and advisories | Add `cargo deny` to `.github/workflows/ci.yml`. |
 | CI: a minimum for coverage | 98% of lines (`--fail-under-lines 98`); it is 99% now. |
+| Real documents in the public tests | A small set by many different programs, changed so that it can be published. The generated documents only imitate four. Which ones, and what to change in them, is open. |
 | Message when a hook cannot find `git-zippy` | Say which program is missing and how to remove the hook, as git-lfs does. Today the hook only fails. |
 
 To do, no decision needed:
 
+- CI: remove `--report-only` from the speed job once some runs show how much GitHub's machines vary.
 - Releases: publish the downloads that `packaging/build.py` makes (GitHub Actions on a tag), then link them in `docs/how-to/install.md`. Later: signing the Windows program, winget, `.deb`/`.rpm`.
 - Profiles for Google Docs, Apple Pages, WPS and OnlyOffice: no sample documents yet. They work through the slower tiers.
 - `git zippy forget`: remove a document from history. The container's commits are cumulative, so each one since the document was added has to be rewritten, and other clones must not bring it back.
