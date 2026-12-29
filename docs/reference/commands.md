@@ -116,7 +116,7 @@ Prints, one item per line:
 - zippy-git version and the path of the binary
 - the pointer format it writes and the oldest it reads
 - the versions of the built-in zlib and zlib-ng
-- the built-in fallback (`preflate-rs/<version>`), or `MISSING` when `ZIPPY_PREFLATE` turns it off
+- the built-in fallback (`preflate-rs/<version>`)
 - `git-lfs` version, or `MISSING`
 - zippy-git configuration in the global and local config
 

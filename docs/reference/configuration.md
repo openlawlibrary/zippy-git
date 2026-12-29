@@ -44,7 +44,6 @@ Each repository gets these on its first filter run, or when `git zippy install` 
 | `ZIPPY_MAX_UNPACKED_MB` | `1024` | The most plain bytes clean unpacks from one document. Entries past it are stored as their packed bytes (`opaque=1`), so the document still checks out byte for byte; it only stores less efficiently. A checkout reads at most 4 GiB of parts for one document, or this value if larger. |
 | `ZIPPY_MAX_SEARCH_MB` | `128` | The most plain bytes of one document's parts that clean searches for the compressor that wrote them (parts no profile reproduces; the largest of 20,187 real documents needs 21 MB). Parts are taken largest first; one that no longer fits is not searched and is stored by the next tier (preflate corrections, or a residual), so the document still checks out byte for byte. It is part of what decides a pointer: set it the same on every machine that adds documents, or not at all. |
 | `ZIPPY_PREFLATE_MAX_MB` | `256` | A part stored with preflate corrections larger than 1 KiB is rebuilt in a child process (`git-zippy preflate-recreate`, the same binary) that may allocate this much, plus 32 times the part's size (at most 1 GiB for that share). Past it the document keeps its pointer text and is reported. Raise it only for a document you trust that says it needs more. |
-| `ZIPPY_PREFLATE` | unset | A switch kept from the Python extension, where it named the helper program. Unset, empty, or the path of an existing file: the built-in fallback is used. Any other value turns the fallback off: clean gives parts that need it a residual instead, and a pointer with a `FALLBACK` line does not check out. |
 | `ZIPPY_THREADS` | number of CPUs | Threads for work inside one document: the search for a deduced compressor, preflate, and compressing the parts of a document of 256 KiB or more at checkout. `1`: serial. |
 | `ZIPPY_JOBS` | number of CPUs, at most 8 | Threads that rebuild documents at checkout (git's delayed checkout). Each works serially inside its document. Documents with more than 64 MiB of parts are rebuilt one at a time. `1`: one document after another, with less memory. |
 | `ZIPPY_DELAY_MIN` | `0` | Bytes of parts below which a document is never rebuilt in parallel. |
@@ -98,5 +97,4 @@ A parts tree holds the document's entries at their own names, plus reserved path
 | `.zippy/part/<n>[.ext]` | The plain bytes of entry `n` when its name can't be used (`part=<n>`) |
 | `.zippy/opaque/<n>` | The stored bytes of entry `n` when it can't be unpacked (`opaque=1`) |
 | `.zippy/layout` | The layout patch (`ARCHIVE layout=1`) |
-| `.zippy/raw/<entry name>` | Read but no longer written: original compressed bytes (`raw=1`) |
 | `.zippy/original` | The whole document, for `PROFILE original` |

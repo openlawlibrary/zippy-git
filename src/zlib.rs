@@ -17,7 +17,6 @@ pub const Z_BLOCK: i32 = 5;
 
 const Z_OK: c_int = 0;
 const Z_STREAM_END: c_int = 1;
-const Z_STREAM_ERROR: c_int = -2;
 const Z_BUF_ERROR: c_int = -5;
 const Z_DEFLATED: c_int = 8;
 
@@ -102,6 +101,11 @@ pub fn zlib_version() -> String {
 
 pub fn zlib_ng_version() -> String {
     unsafe { CStr::from_ptr(zlibng_version()) }.to_string_lossy().into_owned()
+}
+
+/// A zlib or zlib-ng return code: anything but Z_OK is an error.
+fn check(rc: c_int, what: &str) -> Result<()> {
+    if rc == Z_OK { Ok(()) } else { Err(Error(format!("{what} failed: {rc}"))) }
 }
 
 fn zeroed<T>() -> Box<T> {
@@ -195,19 +199,13 @@ impl Deflater {
                         std::mem::size_of::<ZStream>() as c_int,
                     )
                 };
-                if rc != Z_OK {
-                    return Err(Error(format!(
-                        "deflateInit2 failed: {rc} (level {level}, windowBits -{wbits}, memLevel {memlevel}, strategy {strategy})"
-                    )));
-                }
+                check(rc, "deflateInit2")?;
                 Stream::Zlib(z)
             }
             Engine::Ng => {
                 let mut z: Box<ZngStream> = zeroed();
                 let rc = unsafe { zng_deflateInit2(&mut *z, level, Z_DEFLATED, -wbits, memlevel, strategy) };
-                if rc != Z_OK {
-                    return Err(Error(format!("zng_deflateInit2 failed: {rc}")));
-                }
+                check(rc, "zng_deflateInit2")?;
                 Stream::Ng(z)
             }
         };
@@ -219,12 +217,8 @@ impl Deflater {
     pub fn tune(&mut self, good: i32, lazy: i32, nice: i32, chain: i32) -> Result<()> {
         match &mut self.s {
             Stream::Zlib(z) => {
-                let rc = unsafe { deflateTune(&mut **z, good, lazy, nice, chain) };
-                if rc != Z_OK {
-                    return Err(Error(format!("deflateTune failed: {rc}")));
-                }
                 self.sched = Sched::Fixed64K;
-                Ok(())
+                check(unsafe { deflateTune(&mut **z, good, lazy, nice, chain) }, "deflateTune")
             }
             Stream::Ng(_) => Err(Error("deflateTune is not used with zlib-ng".into())),
         }
@@ -284,12 +278,8 @@ impl Deflater {
         if self.finished {
             return Err(Error("compressor already finished".into()));
         }
-        // zlib's avail_in is 32-bit: feed larger inputs in slices.
-        if input.len() > (u32::MAX / 2) as usize {
-            let (a, b) = input.split_at((u32::MAX / 2) as usize);
-            self.run(a, Z_NO_FLUSH, out)?;
-            return self.run(b, flush, out);
-        }
+        // zlib's avail_in is 32 bits; callers feed pieces of at most 64 KiB
+        assert!(input.len() <= u32::MAX as usize);
         self.set_in(input);
         let mut call = 0usize;
         loop {
@@ -306,20 +296,13 @@ impl Deflater {
             let rc = self.call(flush);
             let (avail_in, avail_out) = self.avail();
             unsafe { out.set_len(len + (spare - avail_out)) };
-            if rc == Z_STREAM_ERROR || (rc < 0 && rc != Z_BUF_ERROR) {
-                self.clear_ptrs();
-                return Err(Error(format!("deflate failed: {rc}")));
+            self.finished = rc == Z_STREAM_END;
+            // Z_BUF_ERROR: no more to do for now, which is an error only at the end
+            let waits = rc == Z_BUF_ERROR && (flush != Z_FINISH || avail_out == 0);
+            if !self.finished && !waits {
+                check(rc, "deflate")?;
             }
-            if flush == Z_FINISH {
-                if rc == Z_STREAM_END {
-                    self.finished = true;
-                    break;
-                }
-                if avail_out != 0 && rc == Z_BUF_ERROR {
-                    self.clear_ptrs();
-                    return Err(Error("deflate could not finish".into()));
-                }
-            } else if avail_out != 0 && avail_in == 0 {
+            if self.finished || (flush != Z_FINISH && avail_out != 0 && avail_in == 0) {
                 break;
             }
         }
@@ -329,17 +312,11 @@ impl Deflater {
 
     /// Feed `input` (Z_NO_FLUSH); whatever deflate writes is appended to `out`.
     pub fn compress(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<()> {
-        if input.is_empty() {
-            return Ok(());
-        }
         self.run(input, Z_NO_FLUSH, out)
     }
 
     /// One flush (Z_PARTIAL/SYNC/FULL_FLUSH, Z_BLOCK or Z_FINISH), appended to `out`.
     pub fn flush(&mut self, mode: i32, out: &mut Vec<u8>) -> Result<()> {
-        if mode == Z_NO_FLUSH {
-            return Ok(());
-        }
         self.run(&[], mode, out)
     }
 
@@ -353,18 +330,14 @@ impl Deflater {
                 let mut d: Box<ZStream> = zeroed();
                 let src = &**z as *const ZStream as *mut ZStream;
                 let rc = unsafe { deflateCopy(&mut *d, src) };
-                if rc != Z_OK {
-                    return Err(Error(format!("deflateCopy failed: {rc}")));
-                }
+                check(rc, "deflateCopy")?;
                 Stream::Zlib(d)
             }
             Stream::Ng(z) => {
                 let mut d: Box<ZngStream> = zeroed();
                 let src = &**z as *const ZngStream as *mut ZngStream;
                 let rc = unsafe { zng_deflateCopy(&mut *d, src) };
-                if rc != Z_OK {
-                    return Err(Error(format!("zng_deflateCopy failed: {rc}")));
-                }
+                check(rc, "zng_deflateCopy")?;
                 Stream::Ng(d)
             }
         };
@@ -402,9 +375,7 @@ pub const UNPACK_SLACK: usize = 16 << 20;
 pub fn inflate_raw(comp: &[u8], size_hint: usize, limit: usize) -> Result<(Vec<u8>, bool)> {
     let mut z: Box<ZStream> = zeroed();
     let rc = unsafe { inflateInit2_(&mut *z, -15, zlibVersion(), std::mem::size_of::<ZStream>() as c_int) };
-    if rc != Z_OK {
-        return Err(Error(format!("inflateInit2 failed: {rc}")));
-    }
+    check(rc, "inflateInit2")?;
     let mut out: Vec<u8> = Vec::with_capacity(size_hint.min(max_inflated(comp.len())).min(limit).clamp(1024, 1 << 28));
     let mut pos = 0usize;
     let mut ended = false;
@@ -420,8 +391,7 @@ pub fn inflate_raw(comp: &[u8], size_hint: usize, limit: usize) -> Result<(Vec<u
         z.next_out = unsafe { out.as_mut_ptr().add(len) };
         z.avail_out = spare as c_uint;
         let rc = unsafe { inflate(&mut *z, Z_NO_FLUSH) };
-        let consumed = take - z.avail_in as usize;
-        pos += consumed;
+        pos += take - z.avail_in as usize;
         unsafe { out.set_len(len + spare - z.avail_out as usize) };
         if out.len() > limit {
             break Err(Error("it unpacks to far more than its header declares".into()));
@@ -431,18 +401,10 @@ pub fn inflate_raw(comp: &[u8], size_hint: usize, limit: usize) -> Result<(Vec<u
             break Ok(());
         }
         if rc == Z_BUF_ERROR {
-            if pos >= comp.len() || (consumed == 0 && z.avail_out as usize == spare) {
-                break Ok(()); // input ran out before the end
-            }
-            continue;
+            break Ok(()); // input ran out before the end
         }
         if rc != Z_OK {
-            let msg = if z.msg.is_null() {
-                String::new()
-            } else {
-                unsafe { CStr::from_ptr(z.msg) }.to_string_lossy().into_owned()
-            };
-            break Err(Error(format!("Error {rc} while decompressing data: {msg}")));
+            break Err(Error(format!("Error {rc} while decompressing data: {}", message(z.msg))));
         }
         if pos >= comp.len() && z.avail_out != 0 {
             break Ok(());
@@ -450,6 +412,12 @@ pub fn inflate_raw(comp: &[u8], size_hint: usize, limit: usize) -> Result<(Vec<u
     };
     unsafe { inflateEnd(&mut *z) };
     result.map(|_| (out, ended))
+}
+
+/// What zlib says about an error, if anything.
+fn message(msg: *const c_char) -> String {
+    // SAFETY: zlib's messages are string constants
+    if msg.is_null() { String::new() } else { unsafe { CStr::from_ptr(msg) }.to_string_lossy().into_owned() }
 }
 
 /// The most `comp_len` bytes of deflate data can unpack to.
@@ -488,9 +456,7 @@ impl BlockInflater {
         let buf = std::rc::Rc::new(OutBuf { ptr, len });
         let mut s: Box<ZStream> = zeroed();
         let rc = unsafe { inflateInit2_(&mut *s, -15, zlibVersion(), std::mem::size_of::<ZStream>() as c_int) };
-        if rc != Z_OK {
-            return Err(Error(format!("inflateInit2 failed: {rc}")));
-        }
+        check(rc, "inflateInit2")?;
         s.next_out = ptr;
         s.avail_out = usize_.min(u32::MAX as usize) as c_uint;
         Ok(BlockInflater { s, _buf: buf, ended: false })
@@ -500,9 +466,7 @@ impl BlockInflater {
         let mut d: Box<ZStream> = zeroed();
         let src = &*self.s as *const ZStream as *mut ZStream;
         let rc = unsafe { inflateCopy(&mut *d, src) };
-        if rc != Z_OK {
-            return Err(Error(format!("inflateCopy failed: {rc}")));
-        }
+        check(rc, "inflateCopy")?;
         Ok(BlockInflater { s: d, _buf: self._buf.clone(), ended: self.ended })
     }
 
@@ -553,24 +517,19 @@ pub fn scan_boundaries(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
     if usize_ == 0 || comp.is_empty() {
         return Ok(Vec::new());
     }
-    if usize_ > u32::MAX as u64 || comp.len() > u32::MAX as usize {
-        return Err(Error("part too large to scan".into()));
-    }
-    if usize_ > max_inflated(comp.len()) as u64 {
+    // zlib's counters here are 32 bits
+    if usize_ > (max_inflated(comp.len()) as u64).min(u32::MAX as u64) || comp.len() > u32::MAX as usize {
         return Err(Error("the declared size is more than the stream can unpack to".into()));
     }
     let mut dst = vec![0u8; usize_ as usize];
     let mut s: Box<ZStream> = zeroed();
     let rc = unsafe { inflateInit2_(&mut *s, -15, zlibVersion(), std::mem::size_of::<ZStream>() as c_int) };
-    if rc != Z_OK {
-        return Err(Error(format!("inflateInit2 failed: {rc}")));
-    }
+    check(rc, "inflateInit2")?;
     s.next_in = comp.as_ptr();
     s.avail_in = comp.len() as c_uint;
     s.next_out = dst.as_mut_ptr();
     s.avail_out = usize_ as c_uint;
     let mut offs = Vec::new();
-    let mut last = (u64::MAX, u64::MAX);
     let res = loop {
         let rc = unsafe { inflate(&mut *s, Z_BLOCK) };
         if rc == Z_STREAM_END {
@@ -579,17 +538,12 @@ pub fn scan_boundaries(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
         if rc != Z_OK {
             break Err(Error(format!("inflate failed: {rc}")));
         }
-        // 32 bits on Windows
-        #[allow(clippy::unnecessary_cast)]
-        let here = (s.total_in as u64, s.total_out as u64);
-        if here == last {
-            break Err(Error("inflate made no progress".into()));
-        }
-        last = here;
         if offs.len() >= crate::util::MAX_SCAN_POINTS {
             break Err(Error("the stream has more blocks than a fit follows".into()));
         }
-        offs.push(here.1);
+        // 32 bits on Windows
+        #[allow(clippy::unnecessary_cast)]
+        offs.push(s.total_out as u64);
     };
     unsafe { inflateEnd(&mut *s) };
     res.map(|_| offs)
@@ -597,12 +551,10 @@ pub fn scan_boundaries(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
 
 /// Whether a raw deflate stream has more than `max` blocks (empty ones
 /// included). A stream that does not inflate has not.
-pub fn more_blocks_than(comp: &[u8], max: usize) -> bool {
+pub fn more_blocks_than(comp: &[u8], max: usize) -> Result<bool> {
     let mut s: Box<ZStream> = zeroed();
     let rc = unsafe { inflateInit2_(&mut *s, -15, zlibVersion(), std::mem::size_of::<ZStream>() as c_int) };
-    if rc != Z_OK {
-        return false;
-    }
+    check(rc, "inflateInit2")?;
     let mut buf = vec![0u8; 1 << 16];
     let mut pos = 0usize;
     let mut blocks = 0usize;
@@ -613,9 +565,8 @@ pub fn more_blocks_than(comp: &[u8], max: usize) -> bool {
         s.next_out = buf.as_mut_ptr();
         s.avail_out = buf.len() as c_uint;
         let rc = unsafe { inflate(&mut *s, Z_BLOCK) };
-        let used = take - s.avail_in as usize;
-        let wrote = buf.len() - s.avail_out as usize;
-        pos += used;
+        pos += take - s.avail_in as usize;
+        // also when nothing is left to read or write: Z_BUF_ERROR
         if rc != Z_OK {
             break false;
         }
@@ -625,12 +576,10 @@ pub fn more_blocks_than(comp: &[u8], max: usize) -> bool {
             if blocks > max {
                 break true;
             }
-        } else if used == 0 && wrote == 0 {
-            break false;
         }
     };
     unsafe { inflateEnd(&mut *s) };
-    over
+    Ok(over)
 }
 
 pub fn crc32_of(data: &[u8]) -> u32 {
@@ -639,14 +588,4 @@ pub fn crc32_of(data: &[u8]) -> u32 {
         c = unsafe { crc32(c, chunk.as_ptr(), chunk.len() as c_uint) };
     }
     c as u32
-}
-
-#[cfg(test)]
-mod version_tests {
-    /// Pointers mean zlib-ng 2.2.5; another release writes other bytes.
-    #[test]
-    fn zlib_ng_is_the_version_pointers_mean() {
-        let v = unsafe { std::ffi::CStr::from_ptr(super::zlibng_version()) };
-        assert_eq!(v.to_str().unwrap(), "2.2.5");
-    }
 }

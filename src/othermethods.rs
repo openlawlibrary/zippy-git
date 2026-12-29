@@ -43,12 +43,14 @@ pub fn valid_codec(c: &str) -> bool {
 
 // --- bzip2 ---------------------------------------------------------------------
 
+/// A bzip2 or LZMA return code; both have 0 for success.
+fn check(rc: i64, what: &str) -> Result<()> {
+    if rc == 0 { Ok(()) } else { Err(Error(format!("{what} failed: {rc}"))) }
+}
+
 fn bz_compress(data: &[u8], level: c_int) -> Result<Vec<u8>> {
     let mut s: bz::bz_stream = unsafe { std::mem::zeroed() };
-    let rc = unsafe { bz::BZ2_bzCompressInit(&mut s, level, 0, 0) };
-    if rc != bz::BZ_OK {
-        return Err(Error(format!("BZ2_bzCompressInit failed: {rc}")));
-    }
+    check(unsafe { bz::BZ2_bzCompressInit(&mut s, level, 0, 0) }.into(), "BZ2_bzCompressInit")?;
     let mut out: Vec<u8> = Vec::with_capacity(data.len() / 4 + 1024);
     let mut res = Ok(());
     // Feed everything with BZ_RUN, then BZ_FINISH (bz2.compress).
@@ -94,10 +96,7 @@ fn bz_decompress(comp: &[u8], limit: usize) -> Result<Vec<u8>> {
     let mut pos = 0usize;
     while pos < comp.len() {
         let mut s: bz::bz_stream = unsafe { std::mem::zeroed() };
-        let rc = unsafe { bz::BZ2_bzDecompressInit(&mut s, 0, 0) };
-        if rc != bz::BZ_OK {
-            return Err(Error(format!("BZ2_bzDecompressInit failed: {rc}")));
-        }
+        check(unsafe { bz::BZ2_bzDecompressInit(&mut s, 0, 0) }.into(), "BZ2_bzDecompressInit")?;
         let res = loop {
             let chunk = (comp.len() - pos).min(u32::MAX as usize >> 1);
             s.next_in = comp[pos..].as_ptr() as *mut _;
@@ -200,9 +199,7 @@ impl Lzma {
                 lz::lzma_raw_decoder(&mut s, filters.as_ptr())
             }
         };
-        if rc != lz::LZMA_OK {
-            return Err(Error(format!("Invalid or unsupported options ({rc})")));
-        }
+        check(rc.into(), "setting up LZMA")?;
         Ok(Lzma { _big: big, s, limit: usize::MAX })
     }
 
@@ -226,7 +223,6 @@ impl Lzma {
             match rc {
                 lz::LZMA_STREAM_END => return Ok(true),
                 lz::LZMA_OK => {}
-                lz::LZMA_BUF_ERROR if self.s.avail_out != 0 => return Ok(false),
                 _ => return Err(Error(format!("LZMA error {rc}"))),
             }
             if action == lz::LZMA_RUN && self.s.avail_in == 0 && self.s.avail_out != 0 {
@@ -244,9 +240,7 @@ impl Drop for Lzma {
 
 fn lzma_options(preset: u32, lc: u32, lp: u32, pb: u32, dict: u32) -> Result<lz::lzma_options_lzma> {
     let mut o: lz::lzma_options_lzma = unsafe { std::mem::zeroed() };
-    if unsafe { lz::lzma_lzma_preset(&mut o, preset) } != 0 {
-        return Err(Error(format!("Invalid compression preset: {preset}")));
-    }
+    check(unsafe { lz::lzma_lzma_preset(&mut o, preset) }.into(), "lzma_lzma_preset")?;
     o.dict_size = dict;
     o.lc = lc;
     o.lp = lp;

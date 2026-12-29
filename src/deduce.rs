@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::patch::make_patch;
+use crate::profiles::Flush;
 use crate::util::{Error, Result, common_prefix};
 use crate::zlib::{
     BlockInflater, Deflater, Engine, Z_BLOCK, Z_FINISH, Z_FULL_FLUSH, Z_PARTIAL_FLUSH, Z_SYNC_FLUSH, scan_boundaries,
@@ -24,7 +25,7 @@ pub const CANONICAL_MEMLEVELS: [i32; 9] = [8, 9, 7, 6, 5, 4, 3, 2, 1];
 pub const CANONICAL_WBITS: [i32; 7] = [15, 14, 13, 12, 11, 10, 9];
 pub const CANONICAL_STRATEGIES: [i32; 5] = [0, 1, 4, 2, 3];
 
-pub const FIT_CANDIDATES: usize = 6;
+const FIT_CANDIDATES: usize = 6;
 const MAX_TAIL: usize = 3;
 const LOOKAHEAD_POINTS: usize = 2;
 pub const RESIDUAL_CANDIDATES: usize = 8;
@@ -38,8 +39,7 @@ fn mode(m: u8) -> i32 {
         b'B' => Z_BLOCK,
         b'P' => Z_PARTIAL_FLUSH,
         b'S' => Z_SYNC_FLUSH,
-        b'F' => Z_FULL_FLUSH,
-        _ => unreachable!("event modes are validated"),
+        _ => Z_FULL_FLUSH, // F: parse_events takes no other
     }
 }
 
@@ -87,78 +87,36 @@ impl Model {
     }
 }
 
-/// Python int() on a pointer field: surrounding whitespace, a sign, digits
-/// (underscores between digits allowed).
-fn py_int(s: &str) -> Option<i64> {
-    let t = s.trim_matches(|c: char| c.is_whitespace());
-    let (neg, digits) = match t.as_bytes().first() {
-        Some(b'+') => (false, &t[1..]),
-        Some(b'-') => (true, &t[1..]),
-        _ => (false, t),
-    };
-    if digits.is_empty() || digits.starts_with('_') || digits.ends_with('_') || digits.contains("__") {
-        return None;
+/// A model's parameters from pointer text: a profile's description without
+/// the pieces after `+`.
+pub fn parse_params(text: &str) -> Option<Params> {
+    let p = crate::profiles::parse_spec(text).filter(|p| p.tune.is_none() && p.flush == Flush::None)?;
+    Some(Params { engine: p.engine, level: p.level, memlevel: p.memlevel, wbits: p.wbits, strategy: p.strategy })
+}
+
+/// Events from pointer text, (0|[1-9][0-9]*)[BPSF]+(,[1-9][0-9]*[BPSF]+)*:
+/// gaps become offsets.
+pub fn parse_events(text: &str) -> Option<Vec<(u64, String)>> {
+    let mut out = Vec::new();
+    let mut off = 0u64;
+    for (n, item) in text.split(',').enumerate() {
+        let (gap, modes) = item.split_at(item.bytes().take_while(u8::is_ascii_digit).count());
+        if modes.is_empty() || !modes.bytes().all(|m| b"BPSF".contains(&m)) || (gap.starts_with('0') && gap != "0") {
+            return None;
+        }
+        let gap: u64 = gap.parse().ok().filter(|&g| g > 0 || n == 0)?;
+        off = off.checked_add(gap)?;
+        out.push((off, modes.to_string()));
     }
-    let clean: String = digits.chars().filter(|&c| c != '_').collect();
-    if !clean.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let v: i64 = clean.parse().ok()?;
-    Some(if neg { -v } else { v })
+    Some(out)
 }
 
 /// The inverse of params_text / events_text.
 pub fn parse_model(params: &str, events: &str) -> Result<Model> {
-    let bad = || Error(format!("bad deflate model {}", crate::pointer::py_repr(params)));
-    let bits: Vec<&str> = params.split('-').collect();
-    if bits.len() != 5 {
-        return Err(bad());
-    }
-    let engine = match bits[0] {
-        "zlib" => Engine::Zlib,
-        "ng" => Engine::Ng,
-        _ => return Err(bad()),
-    };
-    let mut nums = [0i64; 4];
-    for (i, b) in bits[1..].iter().enumerate() {
-        nums[i] = py_int(b).ok_or_else(|| {
-            Error(format!(
-                "bad number {} in deflate model {}",
-                crate::pointer::py_repr(b),
-                crate::pointer::py_repr(params)
-            ))
-        })?;
-    }
-    let [level, mem, wb, strat] = nums;
-    if !((0..=9).contains(&level) && (1..=9).contains(&mem) && (9..=15).contains(&wb) && (0..=4).contains(&strat)) {
-        return Err(bad());
-    }
-    let mut evs = Vec::new();
-    let mut off = 0u64;
-    if !events.is_empty() {
-        for (n, item) in events.split(',').enumerate() {
-            let i = item.bytes().take_while(|b| b.is_ascii_digit()).count();
-            let (gap, modes) = item.split_at(i);
-            let bad_item = || Error(format!("bad events item {}", crate::pointer::py_repr(item)));
-            if gap.is_empty()
-                || (gap.len() > 1 && gap.starts_with('0'))
-                || modes.is_empty()
-                || modes.bytes().any(|m| !b"BPSF".contains(&m))
-            {
-                return Err(bad_item());
-            }
-            let g: u64 = gap.parse().map_err(|_| bad_item())?;
-            if n > 0 && g == 0 {
-                return Err(bad_item());
-            }
-            off += g;
-            evs.push((off, modes.to_string()));
-        }
-    }
-    Ok(Model {
-        p: Params { engine, level: level as i32, memlevel: mem as i32, wbits: wb as i32, strategy: strat as i32 },
-        events: evs,
-    })
+    let bad = || Error(format!("bad deflate model {params} {events}"));
+    let p = parse_params(params).ok_or_else(bad)?;
+    let events = if events.is_empty() { Vec::new() } else { parse_events(events).ok_or_else(bad)? };
+    Ok(Model { p, events })
 }
 
 fn new_co(p: &Params) -> Result<Deflater> {
@@ -337,6 +295,11 @@ fn differs(target: &[u8], at: usize, c: &[u8]) -> bool {
 
 /// The events that make `base`'s parameters reproduce `target`, or None.
 pub fn fit(data: &[u8], target: &[u8], base: &Params) -> Result<Option<Model>> {
+    fit_within(data, target, base, crate::util::fit_budget(data.len()))
+}
+
+/// `work`: the bytes all rounds and lookaheads together may compress.
+fn fit_within(data: &[u8], target: &[u8], base: &Params, mut work: u64) -> Result<Option<Model>> {
     let usize_ = data.len() as u64;
     let (want, empties, tail_empty) = match structure(target, usize_) {
         Ok(s) => s,
@@ -347,14 +310,14 @@ pub fn fit(data: &[u8], target: &[u8], base: &Params) -> Result<Option<Model>> {
         return Ok(None);
     }
     let n = data.len();
-    let mut work = crate::util::fit_budget(n);
     let mut events: Vec<(u64, String)> = Vec::new();
     let mut snap = new_co(base)?;
     let mut snap_in = 0usize;
     let mut snap_len = 0usize;
     let mut parked = BlockInflater::new(n)?;
     let tails_list = tails(tail_empty);
-    for _ in 0..want.len() + 2 {
+    // each round takes at least one flush point off the list, and none is left at the end
+    loop {
         let mut co = snap.try_clone()?;
         let mut new: Vec<u8> = Vec::new();
         let mut pos = snap_in;
@@ -404,10 +367,7 @@ pub fn fit(data: &[u8], target: &[u8], base: &Params) -> Result<Option<Model>> {
         let mut h: Vec<u64>;
         let mut k;
         loop {
-            match probe.feed(&new[fed..]) {
-                Ok(ends) => seen.extend(ends.into_iter().filter(|&o| (snap_in as u64) < o && o < usize_)),
-                Err(_) => return Ok(None),
-            }
+            seen.extend(probe.feed(&new[fed..])?.into_iter().filter(|&o| (snap_in as u64) < o && o < usize_));
             fed = new.len();
             h = seen.iter().copied().collect();
             k = 0;
@@ -437,9 +397,6 @@ pub fn fit(data: &[u8], target: &[u8], base: &Params) -> Result<Option<Model>> {
         }
         let nxt = w[k];
         if k < h.len() && h[k] < nxt {
-            return Ok(None);
-        }
-        if k < h.len() && h[k] == nxt && !empties.contains_key(&nxt) {
             return Ok(None);
         }
         let mut options: Vec<String> = match empties.get(&nxt) {
@@ -490,7 +447,6 @@ pub fn fit(data: &[u8], target: &[u8], base: &Params) -> Result<Option<Model>> {
         snap_in = nxt as usize;
         snap_len += piece.len();
     }
-    Ok(None)
 }
 
 /// Bytes of target[at..] matched by continuing `c` over the next
@@ -564,9 +520,6 @@ fn score_model(data: &[u8], target: &[u8], model: &Model) -> Result<usize> {
     }
     for (off, modes) in &model.events {
         let off = *off as usize;
-        if off >= data.len() {
-            break;
-        }
         let mut i = prev;
         while i < off {
             buf.clear();
@@ -667,10 +620,10 @@ struct Scored {
 
 /// The model that reproduces `target` (raw deflate of `data`), or the
 /// closest ones. Hints go first, then the two-stage search.
-pub fn deduce(data: &[u8], target: &[u8], hints: &[Model], fit_candidates: usize, exhaustive: bool) -> Result<Deduced> {
+pub fn deduce(data: &[u8], target: &[u8], hints: &[Model]) -> Result<Deduced> {
     let start = std::time::Instant::now();
     let mut marks: Vec<(&'static str, std::time::Instant)> = Vec::new();
-    let r = deduce_timed(data, target, hints, fit_candidates, exhaustive, &mut marks);
+    let r = deduce_timed(data, target, hints, &mut marks);
     if crate::log::enabled(crate::log::Level::Debug) {
         let mut prev = start;
         let mut parts = Vec::new();
@@ -695,8 +648,6 @@ fn deduce_timed(
     data: &[u8],
     target: &[u8],
     hints: &[Model],
-    fit_candidates: usize,
-    exhaustive: bool,
     marks: &mut Vec<(&'static str, std::time::Instant)>,
 ) -> Result<Deduced> {
     if target.is_empty() {
@@ -767,7 +718,7 @@ fn deduce_timed(
     }
 
     marks.push(("hints", std::time::Instant::now()));
-    let stage1: Vec<Params> = grid.iter().copied().filter(|p| exhaustive || p.wbits == 15).collect();
+    let stage1: Vec<Params> = grid.iter().copied().filter(|p| p.wbits == 15).collect();
     if let Some(r) = run(&stage1, &mut scored, &mut tried) {
         return Ok(r);
     }
@@ -778,7 +729,7 @@ fn deduce_timed(
         v.sort_by_key(|t| (t.neg, t.order));
         v.into_iter().map(|t| t.bare).collect()
     };
-    if !exhaustive && best >= GIVE_UP {
+    if best >= GIVE_UP {
         let mut families: Vec<(Engine, i32, i32, i32)> = Vec::new();
         for b in sorted_keys(&scored) {
             let fam = (b.engine, b.level, b.memlevel, b.strategy);
@@ -800,7 +751,7 @@ fn deduce_timed(
     let ranked = sorted_keys(&scored);
     // The first `need` distinct outputs in rank order; each batch compresses
     // only as many candidates as are still missing.
-    let need = fit_candidates.max(RESIDUAL_CANDIDATES);
+    let need = FIT_CANDIDATES.max(RESIDUAL_CANDIDATES);
     let mut distinct: Vec<(i64, Params, Model)> = Vec::new();
     let mut outs: HashSet<[u8; 32]> = HashSet::new();
     let mut next = 0usize;
@@ -812,17 +763,14 @@ fn deduce_timed(
             compress(data, &models[k]).map(|c| crate::util::sha256(&c))
         });
         for ((b, mm), d) in batch.iter().zip(models).zip(digests) {
-            if distinct.len() >= need {
-                break;
-            }
             if outs.insert(d?) {
                 distinct.push((-scored[b].neg, *b, mm));
             }
         }
     }
     marks.push(("distinct", std::time::Instant::now()));
-    if exhaustive || best >= GIVE_UP {
-        let fits: Vec<Params> = distinct.iter().take(fit_candidates).take_while(|t| t.0 != 0).map(|t| t.1).collect();
+    if best >= GIVE_UP {
+        let fits: Vec<Params> = distinct.iter().take(FIT_CANDIDATES).take_while(|t| t.0 != 0).map(|t| t.1).collect();
         // All fitted at once; the first success in rank order wins.
         let results = crate::util::parallel_n(fits.len(), threads, |k| fit(data, target, &fits[k]));
         for r in results {

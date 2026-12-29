@@ -65,9 +65,7 @@ pub fn make_patch(have: &[u8], want: &[u8]) -> Vec<u8> {
             if j > i {
                 varint(2 * (j - i) as u64, &mut ops);
             }
-            if j >= n {
-                break;
-            }
+            // (the last bytes differ, or they would be part of the suffix: j < n)
             let mut k = j;
             let mut same = 0;
             while k < n && same < SAME_RUN {

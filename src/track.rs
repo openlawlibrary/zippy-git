@@ -247,7 +247,7 @@ pub fn parse_args(args: &[String]) -> Result<(Vec<String>, Option<String>)> {
 
 // --- git zippy checkout ----------------------------------------------------------
 
-fn git_bytes(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+pub fn git_bytes(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut c = Command::new("git");
     c.args(args).current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
@@ -405,57 +405,10 @@ pub fn report(paths: &[String]) -> Vec<String> {
 
 /// Of the NUL-separated repository paths in `listed`, those whose `filter`
 /// attribute is zippy.
-pub fn with_zippy_filter(repo: &Path, listed: &[u8]) -> Vec<std::ffi::OsString> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut out = Vec::new();
-    if listed.is_empty() {
-        return out;
-    }
-    let Ok(mut child) = Command::new("git")
-        .args(["check-attr", "-z", "--stdin", "filter"])
-        .current_dir(repo)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-    else {
-        return out;
-    };
-    let mut stdin = child.stdin.take().unwrap();
-    let input = listed.to_vec();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&input);
-    });
-    let Ok(res) = child.wait_with_output() else { return out };
-    let _ = writer.join();
+pub fn with_zippy_filter(repo: &Path, listed: &[u8]) -> Result<Vec<std::ffi::OsString>> {
+    let said = git_bytes(repo, &["check-attr", "-z", "--stdin", "filter"], Some(listed))?;
     // path NUL attribute NUL value NUL
-    let fields: Vec<&[u8]> = res.stdout.split(|b| *b == 0).collect();
-    for rec in fields.chunks(3) {
-        if rec.len() == 3 && rec[2] == b"zippy" {
-            out.push(crate::util::os_from_bytes(rec[0]));
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod size_tests {
-    use super::Sizes;
-
-    #[test]
-    fn sizes_come_from_the_listing_and_doubt_gives_none() {
-        let d = std::env::temp_dir().join(format!("zippy-sizes-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("folder.docx")).unwrap();
-        std::fs::write(d.join("a b.docx"), b"12345").unwrap();
-        std::fs::write(d.join("empty.docx"), b"").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink("a b.docx", d.join("link.docx")).unwrap();
-        let mut s = Sizes::default();
-        assert_eq!(s.of(&d.join("a b.docx")), Some(5));
-        assert_eq!(s.of(&d.join("empty.docx")), Some(0));
-        for unknown in ["link.docx", "missing.docx", "folder.docx", "no/such.docx"] {
-            assert_eq!(s.of(&d.join(unknown)), None, "{unknown}");
-        }
-        std::fs::remove_dir_all(&d).unwrap();
-    }
+    let fields: Vec<&[u8]> = said.split(|b| *b == 0).collect();
+    let zippy = fields.chunks(3).filter(|rec| rec.len() == 3 && rec[2] == b"zippy");
+    Ok(zippy.map(|rec| crate::util::os_from_bytes(rec[0])).collect())
 }

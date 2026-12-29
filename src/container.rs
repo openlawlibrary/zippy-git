@@ -110,9 +110,13 @@ impl Sha1 {
 }
 
 pub fn tracking_ref(remote: &str) -> String {
-    let ok = !remote.is_empty() && remote.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    let r = if ok { remote.to_string() } else { format!("url-{}", &sha1_hex(remote.as_bytes())[..12]) };
-    format!("refs/zippy-remotes/{r}/parts")
+    let named = format!("refs/zippy-remotes/{remote}/parts");
+    // `git push ..` has a path for a remote: letters a ref may have, in no order one may
+    let simple = remote.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    if simple && git2::Reference::is_valid_name(&named) {
+        return named;
+    }
+    format!("refs/zippy-remotes/url-{}/parts", &sha1_hex(remote.as_bytes())[..12])
 }
 
 pub fn commit_at<'r>(repo: &'r Repository, name: &str) -> Option<Commit<'r>> {
@@ -132,17 +136,12 @@ pub fn contains(tree: Option<&Tree>, oid: &str) -> bool {
 }
 
 fn signature(repo: &Repository) -> Result<Signature<'static>> {
-    match repo.signature() {
-        Ok(s) => Ok(s.to_owned()),
-        Err(_) => Ok(Signature::now("git-zippy", "git-zippy@localhost")?),
-    }
+    // no user.name or user.email: these commits still have to be made
+    Ok(repo.signature().or_else(|_| Signature::now("git-zippy", "git-zippy@localhost"))?)
 }
 
 pub fn exists(repo: &Repository, oid: &str) -> bool {
-    match (Oid::from_str(oid), repo.odb()) {
-        (Ok(o), Ok(odb)) => odb.exists(o),
-        _ => false,
-    }
+    Oid::from_str(oid).is_ok_and(|o| repo.odb().is_ok_and(|odb| odb.exists(o)))
 }
 
 fn sub<'r>(repo: &'r Repository, t: Option<&Tree>, name: &str) -> Option<Tree<'r>> {
@@ -195,11 +194,10 @@ impl Leaves {
     fn at(&mut self, repo: &Repository, cd: Oid, ab: &str, cdn: &str) -> &[String] {
         let by_place = self.0.entry(cd).or_insert_with(|| {
             let mut m: std::collections::HashMap<String, Vec<String>> = Default::default();
-            if let Ok(t) = repo.find_tree(cd) {
-                for leaf in t.iter() {
-                    if let Some(n) = leaf.name().filter(|n| is_oid(n) && sound_leaf(n, &n[..2], &n[2..4], &leaf)) {
-                        m.entry(n[..4].to_string()).or_default().push(n.to_string());
-                    }
+            let t = repo.find_tree(cd).ok();
+            for leaf in t.iter().flat_map(|t| t.iter()) {
+                if let Some(n) = leaf.name().filter(|n| is_oid(n) && sound_leaf(n, &n[..2], &n[2..4], &leaf)) {
+                    m.entry(n[..4].to_string()).or_default().push(n.to_string());
                 }
             }
             m
@@ -277,6 +275,23 @@ fn cas(repo: &Repository, refname: &str, new: Option<&str>, old: Option<&str>) -
     git(&args, &[]).map(|o| o.status.success()).unwrap_or(false)
 }
 
+/// Runs `step` until it has moved `refname` (Some): another git command can
+/// move or lock the ref meanwhile.
+fn retry<T>(refname: &str, step: impl Fn() -> Result<Option<T>>) -> Result<T> {
+    for attempt in 0..REF_ATTEMPTS {
+        backoff(attempt);
+        if let Some(done) = step()? {
+            return Ok(done);
+        }
+    }
+    Err(Error(format!("could not update {refname}: it kept changing")))
+}
+
+/// The tree of a container's commit, if there is one.
+fn tree_of<'r>(commit: Option<&Commit<'r>>) -> Result<Option<Tree<'r>>> {
+    Ok(commit.map(|c| c.tree()).transpose()?)
+}
+
 pub fn leaves(repo: &Repository, tree: Option<&Tree>) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let Some(tree) = tree else { return Ok(out) };
@@ -292,10 +307,7 @@ pub fn leaves(repo: &Repository, tree: Option<&Tree>) -> Result<Vec<String>> {
 }
 
 pub fn local_trees(repo: &Repository) -> Result<Vec<String>> {
-    match commit_at(repo, LOCAL) {
-        Some(c) => leaves(repo, Some(&c.tree()?)),
-        None => Ok(Vec::new()),
-    }
+    leaves(repo, tree_of(commit_at(repo, LOCAL).as_ref())?.as_ref())
 }
 
 /// The trees of refs/zippy/parts and the fetched remote containers: what
@@ -335,35 +347,31 @@ pub fn update_local(
 ) -> Result<usize> {
     // a tree, not merely an object: the entry is written with a tree's mode
     let add: Vec<String> = add.iter().filter(|o| is_oid(o) && is_tree(repo, o)).cloned().collect();
-    for attempt in 0..REF_ATTEMPTS {
-        backoff(attempt);
+    retry(LOCAL, || {
         let cur = commit_at(repo, LOCAL);
-        let have: BTreeSet<String> = match &cur {
-            Some(c) => leaves(repo, Some(&c.tree()?))?.into_iter().collect(),
-            None => BTreeSet::new(),
-        };
+        let have: BTreeSet<String> = leaves(repo, tree_of(cur.as_ref())?.as_ref())?.into_iter().collect();
         let pubd = Published::held(repo)?;
         let want: BTreeSet<String> =
             have.iter().chain(add.iter()).filter(|o| !pubd.has(o) && keep.is_none_or(|k| k(o))).cloned().collect();
         if want == have && cur.is_some() {
-            return Ok(want.len());
+            return Ok(Some(want.len()));
         }
         let old = cur.as_ref().map(|c| c.id().to_string());
         if want.is_empty() {
             if cur.is_none() || cas(repo, LOCAL, None, old.as_deref()) {
-                return Ok(0);
+                return Ok(Some(0));
             }
-            continue;
+            return Ok(None);
         }
         let v: Vec<String> = want.iter().cloned().collect();
         let tree = repo.find_tree(with_trees(repo, None, &v)?.unwrap())?;
         let sig = signature(repo)?;
         let commit = repo.commit(None, &sig, &sig, &format!("{message}\n"), &tree, &[])?;
         if cas(repo, LOCAL, Some(&commit.to_string()), old.as_deref()) {
-            return Ok(want.len());
+            return Ok(Some(want.len()));
         }
-    }
-    Err(Error(format!("could not update {LOCAL}: it kept changing")))
+        Ok(None)
+    })
 }
 
 /// refs/zippy/staged as {pointer blob oid: parts tree oid}.
@@ -409,56 +417,40 @@ fn staged_tree(repo: &Repository, entries: &BTreeMap<String, String>, base: Opti
 /// Add (pointer blob oid, parts tree oid) pairs clean just wrote.
 pub fn record_staged(repo: &Repository, pairs: &[(String, String)]) -> Result<usize> {
     let pairs: BTreeMap<String, String> = pairs.iter().cloned().collect();
-    for attempt in 0..REF_ATTEMPTS {
-        backoff(attempt);
+    retry(STAGED, || {
         let cur = commit_at(repo, STAGED);
-        let base = match &cur {
-            Some(c) => Some(c.tree()?),
-            None => None,
-        };
+        let base = tree_of(cur.as_ref())?;
+        let entry = |p: &str| base.as_ref()?.get_path(Path::new(&key_path(p))).ok();
+        let staged = |p: &str, t: &str| entry(p).is_some_and(|e| e.id().to_string() == t);
         let new: BTreeMap<String, String> = pairs
             .iter()
-            .filter(|(p, t)| exists(repo, t) && !contains(base.as_ref(), p))
+            .filter(|(p, t)| exists(repo, t) && !staged(p, t))
             .map(|(p, t)| (p.clone(), t.clone()))
             .collect();
         if new.is_empty() {
-            return Ok(0);
+            return Ok(Some(0));
         }
         let sig = signature(repo)?;
         let tree = repo.find_tree(staged_tree(repo, &new, base.as_ref())?)?;
         let commit = repo.commit(None, &sig, &sig, "zippy staged: clean\n", &tree, &[])?;
         let old = cur.as_ref().map(|c| c.id().to_string());
         if cas(repo, STAGED, Some(&commit.to_string()), old.as_deref()) {
-            return Ok(new.len());
+            return Ok(Some(new.len()));
         }
-    }
-    Err(Error(format!("could not update {STAGED}: it kept changing")))
+        Ok(None)
+    })
 }
 
 /// Blob oids of the pointers the index (every stage) and the stashes hold.
 fn uncommitted_pointers(repo: &Repository) -> Result<HashSet<String>> {
     let mut found = HashSet::new();
-    let mut index = repo.index()?;
-    index.read(true)?;
-    for e in index.iter() {
-        found.insert(e.id.to_string());
-    }
-    let mut commits: Vec<Commit> = match repo.reflog("refs/stash") {
-        Ok(log) => log.iter().filter_map(|e| repo.find_commit(e.id_new()).ok()).collect(),
-        Err(_) => Vec::new(),
-    };
+    let mut commits: Vec<Commit> =
+        logged(repo, repo, "refs/stash").into_iter().filter_map(|id| repo.find_commit(id).ok()).collect();
     // refs/zippy/staged is shared by every worktree of the repository: what
     // another worktree has staged, or a rebase/merge/pull has put aside with
     // --autostash (a stash commit named only by a file), is uncommitted too.
     for wt in worktree_repos(repo) {
-        if wt.path() != repo.path()
-            && let Ok(mut index) = wt.index()
-        {
-            let _ = index.read(false);
-            for e in index.iter() {
-                found.insert(e.id.to_string());
-            }
-        }
+        found.extend(wt.index()?.iter().map(|e| e.id.to_string()));
         for file in ["rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"] {
             if let Ok(text) = std::fs::read_to_string(wt.path().join(file))
                 && let Ok(oid) = Oid::from_str(text.trim())
@@ -483,43 +475,34 @@ fn uncommitted_pointers(repo: &Repository) -> Result<HashSet<String>> {
     Ok(found)
 }
 
+/// The commits a ref's log in `at` names, those that are still in `repo`.
+fn logged(repo: &Repository, at: &Repository, name: &str) -> Vec<Oid> {
+    let log = at.reflog(name);
+    let ids = log.iter().flat_map(|l| l.iter()).flat_map(|e| [e.id_new(), e.id_old()]);
+    ids.filter(|id| repo.find_commit(*id).is_ok()).collect()
+}
+
 /// This repository as seen from each of its worktrees (the main one and the
 /// linked ones): each has its own index, HEAD and rebase state. `repo`
 /// itself when the others cannot be opened.
 fn worktree_repos(repo: &Repository) -> Vec<Repository> {
-    let mut out = Vec::new();
-    let Ok(main) = Repository::open(repo.commondir()) else {
-        return Repository::open(repo.path()).into_iter().collect();
-    };
-    if let Ok(names) = main.worktrees() {
-        for name in names.iter().flatten() {
-            if let Ok(wt) = main.find_worktree(name)
-                && let Ok(r) = Repository::open_from_worktree(&wt)
-            {
-                out.push(r);
-            }
-        }
+    let mut out: Vec<Repository> = Repository::open(repo.commondir()).into_iter().collect();
+    for name in repo.worktrees().iter().flat_map(|names| names.iter()).flatten() {
+        out.extend(repo.find_worktree(name).and_then(|wt| Repository::open_from_worktree(&wt)));
     }
-    out.insert(0, main);
-    if !out.iter().any(|r| r.path() == repo.path())
-        && let Ok(r) = Repository::open(repo.path())
-    {
-        out.push(r);
+    if !out.iter().any(|r| r.path() == repo.path()) {
+        out.extend(Repository::open(repo.path()));
     }
     out
 }
 
 /// Rebuild refs/zippy/staged with the entries still uncommitted.
 pub fn tidy_staged(repo: &Repository) -> Result<usize> {
-    for attempt in 0..REF_ATTEMPTS {
-        backoff(attempt);
-        let Some(cur) = commit_at(repo, STAGED) else { return Ok(0) };
+    retry(STAGED, || {
+        let Some(cur) = commit_at(repo, STAGED) else { return Ok(Some(0)) };
         let entries = staged_entries(repo)?;
         let local = commit_at(repo, LOCAL);
-        let local_tree = match &local {
-            Some(c) => Some(c.tree()?),
-            None => None,
-        };
+        let local_tree = tree_of(local.as_ref())?;
         let pubd = Published::held(repo)?;
         let mut keep: BTreeMap<String, String> = entries
             .iter()
@@ -531,23 +514,23 @@ pub fn tidy_staged(repo: &Repository) -> Result<usize> {
             keep.retain(|p, _| held.contains(p));
         }
         if keep == entries {
-            return Ok(keep.len());
+            return Ok(Some(keep.len()));
         }
         let old = cur.id().to_string();
         if keep.is_empty() {
             if cas(repo, STAGED, None, Some(&old)) {
-                return Ok(0);
+                return Ok(Some(0));
             }
-            continue;
+            return Ok(None);
         }
         let sig = signature(repo)?;
         let tree = repo.find_tree(staged_tree(repo, &keep, None)?)?;
         let commit = repo.commit(None, &sig, &sig, "zippy staged: after commit\n", &tree, &[])?;
         if cas(repo, STAGED, Some(&commit.to_string()), Some(&old)) {
-            return Ok(keep.len());
+            return Ok(Some(keep.len()));
         }
-    }
-    Err(Error(format!("could not update {STAGED}: it kept changing")))
+        Ok(None)
+    })
 }
 
 fn ref_names(repo: &Repository) -> Result<Vec<String>> {
@@ -582,27 +565,20 @@ pub fn hold(repo: &Repository, oids: &[String]) -> Result<usize> {
         let obj =
             repo.find_object(o, None).map_err(|_| Error(format!("parts tree {oid} is not in this repository")))?;
         if obj.kind() != Some(ObjectType::Tree) {
-            return Err(Error(format!(
-                "{oid} is a {}, not a parts tree",
-                obj.kind().map(|k| k.str()).unwrap_or("object")
-            )));
+            return Err(Error(format!("{oid} is not a parts tree")));
         }
     }
-    for attempt in 0..REF_ATTEMPTS {
-        backoff(attempt);
+    retry(REF, || {
         let current = commit_at(repo, REF);
-        let base = match &current {
-            Some(h) => Some(h.tree()?),
-            None => None,
-        };
-        let Some(new_tree) = with_trees(repo, base.as_ref(), oids)? else { return Ok(0) };
+        let base = tree_of(current.as_ref())?;
+        let Some(new_tree) = with_trees(repo, base.as_ref(), oids)? else { return Ok(Some(0)) };
         let uniq: BTreeSet<&String> = oids.iter().collect();
         let n = uniq.iter().filter(|o| !contains(base.as_ref(), o)).count();
         if set_held(repo, current.as_ref(), new_tree)? {
-            return Ok(n);
+            return Ok(Some(n));
         }
-    }
-    Err(Error(format!("could not update {REF}: it kept changing")))
+        Ok(None)
+    })
 }
 
 /// Move refs/zippy/parts to a commit of `tree` on top of `current`.
@@ -628,16 +604,8 @@ fn tracking_tips(repo: &Repository) -> Result<Vec<(String, Oid)>> {
 /// line is written per fetch that moved the container).
 const MAX_PAST_TIPS: usize = 4096;
 
-/// Copy what the fetched remote containers hold into refs/zippy/parts. A
-/// remote can replace its container with a smaller one, and the next fetch
-/// then moves the ref that tracks it; the versions this clone was sent stay
-/// held here. Runs where zippy runs anyway (hooks, sync, before its own
-/// fetches) and does nothing when no tracking ref moved since the last time.
 /// An empty ref log for a tracking ref, when it has none.
 fn keep_log(repo: &Repository, name: &str) {
-    if name.is_empty() || name.contains("..") {
-        return;
-    }
     let log = repo.commondir().join("logs").join(name);
     if !log.exists() {
         let _ = std::fs::create_dir_all(log.parent().unwrap())
@@ -645,6 +613,11 @@ fn keep_log(repo: &Repository, name: &str) {
     }
 }
 
+/// Copy what the fetched remote containers hold into refs/zippy/parts. A
+/// remote can replace its container with a smaller one, and the next fetch
+/// then moves the ref that tracks it; the versions this clone was sent stay
+/// held here. Runs where zippy runs anyway (hooks, sync, before its own
+/// fetches) and does nothing when no tracking ref moved since the last time.
 pub fn fold_tracking(repo: &Repository) -> Result<()> {
     let tips = tracking_tips(repo)?;
     if tips.is_empty() {
@@ -681,13 +654,9 @@ pub fn fold_tracking(repo: &Repository) -> Result<()> {
     if logs.is_empty() && std::fs::read_to_string(&file).is_ok_and(|t| t == state) {
         return Ok(());
     }
-    for attempt in 0..REF_ATTEMPTS {
-        backoff(attempt);
+    retry(REF, || {
         let current = commit_at(repo, REF);
-        let mut acc = match &current {
-            Some(c) => Some(c.tree()?),
-            None => None,
-        };
+        let mut acc = tree_of(current.as_ref())?;
         let mut changed = false;
         for (_, tip) in &tips {
             // a past value may be a tag of a container
@@ -710,10 +679,10 @@ pub fn fold_tracking(repo: &Repository) -> Result<()> {
                     let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(log);
                 }
             }
-            return Ok(());
+            return Ok(Some(()));
         }
-    }
-    Err(Error(format!("could not update {REF}: it kept changing")))
+        Ok(None)
+    })
 }
 
 /// Fetch the remote containers when a parts tree is missing; true if it is
@@ -755,14 +724,13 @@ pub fn fetch_for_tree(repo: &Repository, oid: &str) -> bool {
 
 fn fetch_for_tree_now(repo: &Repository, oid: &str) -> bool {
     let mut remotes = Vec::new();
-    if let Ok(names) = repo.remotes() {
-        for name in names.iter().flatten() {
-            if let Ok(r) = repo.find_remote(name)
-                && let Ok(specs) = r.fetch_refspecs()
-                && specs.iter().flatten().any(|s| s.contains(REF))
-            {
-                remotes.push(name.to_string());
-            }
+    let names = repo.remotes();
+    for name in names.iter().flat_map(|names| names.iter()).flatten() {
+        if let Ok(r) = repo.find_remote(name)
+            && let Ok(specs) = r.fetch_refspecs()
+            && specs.iter().flatten().any(|s| s.contains(REF))
+        {
+            remotes.push(name.to_string());
         }
     }
     if remotes.is_empty() {
@@ -774,9 +742,6 @@ fn fetch_for_tree_now(repo: &Repository, oid: &str) -> bool {
         // first one did not (a checkout of 20k documents whose trees were
         // never pushed ran 20k fetches).
         if !FETCHED.lock().unwrap().insert(name.clone()) {
-            if Repository::open(&gd).map(|r| exists(&r, oid)).unwrap_or(false) {
-                return true;
-            }
             continue;
         }
         let spec = format!("+{REF}:{}", tracking_ref(&name));
@@ -817,10 +782,7 @@ fn is_oid(s: &str) -> bool {
 
 fn blob_kind(repo: &Repository, id: Oid, maybe_big: impl FnOnce() -> bool) -> BlobKind {
     let Ok(odb) = repo.odb() else { return BlobKind::Other };
-    let Ok((size, kind)) = odb.read_header(id) else { return BlobKind::Other };
-    if kind != ObjectType::Blob {
-        return BlobKind::Other;
-    }
+    let Ok((size, ObjectType::Blob)) = odb.read_header(id) else { return BlobKind::Other };
     if size > crate::MAX_POINTER_BYTES {
         // Too large to be a pointer this extension reads. Only a file zippy
         // filters is opened to see whether it was meant as one.
@@ -860,10 +822,8 @@ fn profile_problem(repo: &Repository, id: Oid) -> Option<String> {
 
 /// Whether `oid` is a tree in the object store (not merely an object).
 fn is_tree(repo: &Repository, oid: &str) -> bool {
-    match (Oid::from_str(oid), repo.odb()) {
-        (Ok(o), Ok(odb)) => odb.read_header(o).map(|(_, k)| k == ObjectType::Tree).unwrap_or(false),
-        _ => false,
-    }
+    let kind = Oid::from_str(oid).and_then(|o| repo.odb()?.read_header(o)).map(|(_, k)| k);
+    kind.is_ok_and(|k| k == ObjectType::Tree)
 }
 
 /// Whether `path` has filter=zippy (working tree, index, then HEAD's
@@ -1131,9 +1091,7 @@ fn fetch_target(repo: &Repository, source: &str, track: &str) -> Result<bool> {
 fn lacking_on_remote(repo: &Repository, remote: &str, track: &str) -> Result<Vec<String>> {
     let mut pending: BTreeSet<String> = local_trees(repo)?.into_iter().collect();
     pending.extend(staged_entries(repo)?.into_values());
-    if let Some(t) = tree_at(repo, REF) {
-        pending.extend(leaves(repo, Some(&t))?);
-    }
+    pending.extend(leaves(repo, tree_at(repo, REF).as_ref())?);
     for (name, tip) in tracking_tips(repo)? {
         if name != track
             && let Ok(t) = repo.find_commit(tip).and_then(|c| c.tree())
@@ -1153,7 +1111,7 @@ fn lacking_on_remote(repo: &Repository, remote: &str, track: &str) -> Result<Vec
     // never sent. So a listed tip counts only when this clone also saw it
     // on that remote (fetched from it, or pushed to it): a commit of
     // refs/remotes/<remote>/*.
-    let seen = remote_tips(repo, Some(remote))?;
+    let seen = remote_tips(repo, remote)?;
     type Tips = Vec<(String, Oid)>;
     let (tips, unseen): (Tips, Tips) = listed_tips(repo, &push_url(remote).unwrap_or_else(|| remote.to_string()))
         .into_iter()
@@ -1260,10 +1218,7 @@ pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usi
         // there is replaced. Leased on the peeled commit (or on "absent")
         // no push could ever match, and every push with a document failed.
         let held = repo.find_reference(&track).ok().and_then(|r| r.target());
-        let theirs_tree = match &theirs {
-            Some(c) => Some(c.tree()?),
-            None => None,
-        };
+        let theirs_tree = tree_of(theirs.as_ref())?;
         let todo: Vec<String> = needed.iter().filter(|t| !contains(theirs_tree.as_ref(), t)).cloned().collect();
         if todo.is_empty() {
             update_local(repo, &[], None, "zippy local: after push")?;
@@ -1348,13 +1303,13 @@ fn no_branch(clause: &'static str) -> &'static str {
 
 /// A remote for a message or a commit: a URL may carry a password.
 fn safe_remote(remote: &str) -> String {
-    match remote.split_once("://") {
-        Some((scheme, rest)) => match rest.split_once('@') {
-            Some((user, host)) if !user.contains('/') => format!("{scheme}://{host}"),
-            _ => remote.to_string(),
-        },
-        None => remote.to_string(),
+    if let Some((scheme, rest)) = remote.split_once("://")
+        && let Some((user, host)) = rest.split_once('@')
+        && !user.contains('/')
+    {
+        return format!("{scheme}://{host}");
     }
+    remote.to_string()
 }
 
 /// The URL `git push <remote>` uses, when it is not the fetch URL.
@@ -1496,11 +1451,8 @@ pub fn pre_push(repo: &Repository, remote: &str, lines: &[String]) -> Result<()>
 
 // --- maintenance ---------------------------------------------------------------------
 
-fn remote_tips(repo: &Repository, remote: Option<&str>) -> Result<Vec<Oid>> {
-    let prefix = match remote {
-        Some(r) => format!("refs/remotes/{r}/"),
-        None => "refs/remotes/".to_string(),
-    };
+fn remote_tips(repo: &Repository, remote: &str) -> Result<Vec<Oid>> {
+    let prefix = format!("refs/remotes/{remote}/");
     let mut tips = Vec::new();
     for name in ref_names(repo)? {
         if name.starts_with(&prefix)
@@ -1571,15 +1523,7 @@ pub fn prune(repo: &Repository) -> Result<(usize, usize)> {
         if let Ok(c) = r.peel_to_commit() {
             tips.insert(c.id());
         }
-        if let Ok(log) = repo.reflog(&name) {
-            for e in log.iter() {
-                for oid in [e.id_new(), e.id_old()] {
-                    if repo.find_commit(oid).is_ok() {
-                        tips.insert(oid);
-                    }
-                }
-            }
-        }
+        tips.extend(logged(repo, repo, &name));
     }
     let mut named: BTreeSet<String> = BTreeSet::new();
     for wt in worktree_repos(repo) {
@@ -1587,24 +1531,13 @@ pub fn prune(repo: &Repository) -> Result<(usize, usize)> {
         if let Ok(c) = wt.head().and_then(|h| h.peel_to_commit()) {
             tips.insert(c.id());
         }
-        if let Ok(log) = wt.reflog("HEAD") {
-            for e in log.iter() {
-                for oid in [e.id_new(), e.id_old()] {
-                    if repo.find_commit(oid).is_ok() {
-                        tips.insert(oid);
-                    }
-                }
-            }
-        }
+        tips.extend(logged(repo, &wt, "HEAD"));
         // a pointer that is staged (or left in the index by reset --soft) names its tree
-        if let Ok(mut index) = wt.index() {
-            let _ = index.read(false);
-            for e in index.iter() {
-                if let BlobKind::Pointer(t) = blob_kind(repo, e.id, || false)
-                    && pending.contains(&t)
-                {
-                    named.insert(t);
-                }
+        for e in wt.index()?.iter() {
+            if let BlobKind::Pointer(t) = blob_kind(repo, e.id, || false)
+                && pending.contains(&t)
+            {
+                named.insert(t);
             }
         }
     }
@@ -1644,27 +1577,16 @@ pub fn verify(repo: &Repository, rev: &str) -> Result<i32> {
     let tree = commit.tree()?;
     let pubd = Published::load(repo)?;
     let local = commit_at(repo, LOCAL);
-    let local_tree = match &local {
-        Some(c) => Some(c.tree()?),
-        None => None,
-    };
+    let local_tree = tree_of(local.as_ref())?;
     let staged: HashSet<String> = staged_entries(repo)?.into_values().collect();
     let kept_here = |t: &str| contains(local_tree.as_ref(), t) || staged.contains(t);
     // The remotes whose branches hold the commit: each must have the parts in
     // its own container (as last fetched or pushed), not merely some remote.
     let mut on_remotes: Vec<(String, Option<Tree>)> = Vec::new();
-    if let Ok(names) = repo.remotes() {
-        for name in names.iter().flatten() {
-            let mut holds = false;
-            for t in remote_tips(repo, Some(name))? {
-                if t == commit.id() || repo.graph_descendant_of(t, commit.id())? {
-                    holds = true;
-                    break;
-                }
-            }
-            if holds {
-                on_remotes.push((name.to_string(), tree_at(repo, &tracking_ref(name))));
-            }
+    for name in repo.remotes()?.iter().flatten() {
+        let holds = |t: &Oid| *t == commit.id() || repo.graph_descendant_of(*t, commit.id()).unwrap_or(false);
+        if remote_tips(repo, name)?.iter().any(holds) {
+            on_remotes.push((name.to_string(), tree_at(repo, &tracking_ref(name))));
         }
     }
     let pushed = !on_remotes.is_empty();

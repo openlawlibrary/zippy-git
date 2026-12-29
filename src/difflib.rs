@@ -54,7 +54,7 @@ impl<'a> Matcher<'a> {
     }
 
     fn find_longest_match(&mut self, alo: usize, ahi: usize, blo: usize, bhi: usize) -> (usize, usize, usize) {
-        let (a, b) = (self.a, self.b);
+        let a = self.a;
         let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0usize);
         // j2len for the previous row: entries with stamp == prev_row are valid.
         self.row += 1;
@@ -88,15 +88,7 @@ impl<'a> Matcher<'a> {
             std::mem::swap(&mut self.stamp_prev, &mut self.stamp_cur);
             prev_row = cur_row;
         }
-        // No junk: only the non-junk extensions can apply.
-        while besti > alo && bestj > blo && a[besti - 1] == b[bestj - 1] {
-            besti -= 1;
-            bestj -= 1;
-            bestsize += 1;
-        }
-        while besti + bestsize < ahi && bestj + bestsize < bhi && a[besti + bestsize] == b[bestj + bestsize] {
-            bestsize += 1;
-        }
+        // (Python then extends the match over junk; with autojunk off there is none)
         (besti, bestj, bestsize)
     }
 

@@ -1,4 +1,4 @@
-//! The fallback compression , preflate-rs, linked in. Its version
+//! The fallback compression, preflate-rs, linked in. Its version
 //! and configuration decide the bytes of the corrections, so pointers name
 //! the version.
 
@@ -14,23 +14,12 @@ pub fn version() -> String {
     format!("preflate-rs/{PREFLATE_VERSION}")
 }
 
-/// $ZIPPY_PREFLATE turns the fallback off, for measurements (bench_versions'
-/// `no-helper` runs). It once named a helper program, hence its values:
-/// unset or empty → on; set → on only when it names an existing file.
-pub fn is_available() -> bool {
-    match std::env::var_os("ZIPPY_PREFLATE") {
-        None => true,
-        Some(v) if v.is_empty() => true,
-        Some(v) => std::path::Path::new(&v).is_file(),
-    }
-}
-
 /// preflate-rs takes about 30 microseconds per block, whatever the block
 /// holds: a stream of millions of empty blocks is left to the residual tier.
 const MAX_BLOCKS: usize = 1 << 16;
 
 fn split_one(comp: &[u8]) -> std::result::Result<Vec<u8>, String> {
-    if crate::zlib::more_blocks_than(comp, MAX_BLOCKS) {
+    if crate::zlib::more_blocks_than(comp, MAX_BLOCKS).map_err(|e| e.0)? {
         return Err(format!("the stream has more than {MAX_BLOCKS} blocks"));
     }
     let (res, _plain) = preflate_rs::preflate_whole_deflate_stream(comp, &CONFIG)
@@ -88,16 +77,12 @@ static HELPER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn helper_main(cap: usize) -> i32 {
     use std::io::{Read, Write};
     let mut input = Vec::new();
-    if std::io::stdin().lock().read_to_end(&mut input).is_err() || input.len() < 8 {
-        return 2;
-    }
-    let n = u64::from_le_bytes(input[..8].try_into().unwrap()) as usize;
-    if n > input.len() - 8 {
-        return 2;
-    }
-    let (plain, corrections) = input[8..].split_at(n);
+    let _ = std::io::stdin().lock().read_to_end(&mut input);
+    let split =
+        input.split_first_chunk::<8>().and_then(|(n, rest)| rest.split_at_checked(u64::from_le_bytes(*n) as usize));
+    let Some((plain, corrections)) = split else { return 2 };
     crate::util::cap_allocations(cap.saturating_add(input.capacity()));
-    match recreate_one(plain, corrections) {
+    match crate::util::guard(|| recreate_one(plain, corrections).map_err(crate::util::Error)) {
         Ok(out) => {
             let mut so = std::io::stdout().lock();
             if so.write_all(&out).and_then(|_| so.flush()).is_ok() { 0 } else { 1 }
@@ -140,19 +125,7 @@ fn recreate_capped(plain: &[u8], corrections: &[u8]) -> std::result::Result<Vec<
     if out.status.code() == Some(1) && !said.is_empty() {
         return Err(said.to_string());
     }
-    // The capped allocator aborts the child: no exit code on Unix (a
-    // signal), 0xC0000409 / 3 on Windows. Anything else is another failure.
-    let aborted = match out.status.code() {
-        None => true,
-        Some(c) => cfg!(windows) && (c == 3 || c as u32 == 0xC000_0409 || c as u32 == 0x4000_0015),
-    };
-    if !aborted {
-        return Err(format!(
-            "the rebuild process ended with {} {}",
-            out.status,
-            crate::util::q(said.lines().last().unwrap_or(""))
-        ));
-    }
+    // it says why it failed; only the end its allocator makes comes without a word
     Err(format!(
         "preflate could not recreate the stream: its {} bytes of corrections describe a stream that needs more than {} MiB to rebuild (ZIPPY_PREFLATE_MAX_MB raises the limit)",
         corrections.len(),

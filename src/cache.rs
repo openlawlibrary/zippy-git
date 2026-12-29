@@ -2,8 +2,7 @@
 //! searches again for every part no profile reproduces - often unchanged
 //! images of several MB. The cache answers for a part it has seen, keyed by
 //! everything the search depends on: the compressed stream (which fixes the
-//! plain bytes too), the hints, the number of fit candidates and this
-//! build's version. So the answer is the one the search would give and
+//! plain bytes too), the hints and this build's version. So the answer is the one the search would give and
 //! pointers do not depend on the cache. A cached model is still checked
 //! against the stream before it is used.
 //!
@@ -41,12 +40,11 @@ fn parse_line(rest: &str) -> Option<Model> {
     deduce::parse_model(p, if ev == "-" { "" } else { ev }).ok()
 }
 
-pub fn key(comp: &[u8], hints: &[Model], fit_candidates: usize) -> Option<String> {
+pub fn key(comp: &[u8], hints: &[Model]) -> Option<String> {
     dir()?;
     let mut h = Sha256::new();
     h.update(VERSION.as_bytes());
     h.update(crate::util::sha256(comp));
-    h.update((fit_candidates as u64).to_le_bytes());
     for m in hints {
         h.update(model_line("hint", m).as_bytes());
     }

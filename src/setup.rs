@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::container;
 
-/// 5: hooks call the Rust binary (2 = the Python launcher; 3 and 4 were
+/// 6: hooks call the Rust binary (2 = the Python launcher; 3 to 5 were
 /// development builds). A repository set up by another version is set up
 /// again on its next filter run, hooks included.
 pub const SETUP_VERSION: &str = "6";
@@ -15,10 +15,8 @@ pub const HOOK_NAMES: [&str; 2] = ["post-commit", "pre-push"];
 pub const RETIRED_HOOKS: [&str; 2] = ["post-rewrite", "pre-auto-gc"];
 
 pub fn git_in(dir: &Path, args: &[&str]) -> (bool, String) {
-    match Command::new("git").args(args).current_dir(dir).output() {
-        Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
-        Err(_) => (false, String::new()),
-    }
+    let out = Command::new("git").args(args).current_dir(dir).output();
+    out.map(|o| (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned())).unwrap_or_default()
 }
 
 /// shlex.quote

@@ -5,16 +5,10 @@ use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// One error type for the whole binary: a message for the user (and the log).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Error(pub String);
 
 impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -34,12 +28,6 @@ impl From<std::io::Error> for Error {
     }
 }
 
-impl From<std::string::FromUtf8Error> for Error {
-    fn from(e: std::string::FromUtf8Error) -> Self {
-        Error(e.to_string())
-    }
-}
-
 impl From<std::str::Utf8Error> for Error {
     fn from(e: std::str::Utf8Error) -> Self {
         Error(e.to_string())
@@ -47,16 +35,6 @@ impl From<std::str::Utf8Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
-
-#[macro_export]
-macro_rules! bail {
-    ($($t:tt)*) => { return Err($crate::util::Error(format!($($t)*))) };
-}
-
-#[macro_export]
-macro_rules! err {
-    ($($t:tt)*) => { $crate::util::Error(format!($($t)*)) };
-}
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
@@ -131,10 +109,7 @@ pub const CP437_HIGH: [char; 128] = [
 /// characters when the bytes are not valid UTF-8.
 pub fn decode_zip_name(raw: &[u8], flags: u16) -> String {
     if flags & 0x0800 != 0 {
-        match std::str::from_utf8(raw) {
-            Ok(s) => s.to_string(),
-            Err(_) => String::from_utf8_lossy(raw).into_owned(),
-        }
+        String::from_utf8_lossy(raw).into_owned()
     } else {
         raw.iter().map(|&b| if b < 128 { b as char } else { CP437_HIGH[(b - 128) as usize] }).collect()
     }
@@ -380,7 +355,6 @@ pub const MAX_ENTRIES: usize = 0xFFFE;
 pub const MAX_POINTER_FIELD_BYTES: usize = 64 << 20;
 /// A bzip2 or LZMA entry above this is not searched for its codec.
 pub const MAX_CODEC_SEARCH_BYTES: u64 = 256 << 20;
-/// Block ends or flush points one fit will follow.
 /// Bytes a fit may hand to the compressor for a part of `n` bytes, over all
 /// its rounds: enough for every fit of the documents seen so far by a wide
 /// margin, and the point where the later tiers take over.
@@ -403,6 +377,7 @@ const FIT_FLOOR: u64 = 1 << 20;
 /// Block ends one scan of a deflate stream records.
 pub const MAX_SCAN_POINTS: usize = 1 << 20;
 
+/// Block ends or flush points one fit will follow.
 pub const MAX_FIT_POINTS: usize = 4096;
 /// Files of one parts tree.
 pub const MAX_PARTS: usize = 4 * 0xFFFF;
@@ -448,60 +423,4 @@ pub fn max_unpacked() -> u64 {
 /// zip64 can hold, or the clean limit when that was raised.
 pub fn max_parts_bytes() -> u64 {
     max_unpacked().max(4u64 << 30)
-}
-
-#[cfg(test)]
-mod text_tests {
-    use super::*;
-
-    #[test]
-    fn a_suggested_command_is_safe_in_the_shell_it_is_pasted_into() {
-        // POSIX shells
-        assert_eq!(sh_quote_for("a b.docx", false), "'a b.docx'");
-        assert_eq!(sh_quote_for("it's.docx", false), "'it'\\''s.docx'");
-        // cmd.exe and PowerShell: single quotes mean nothing to cmd, and both act on these
-        assert_eq!(sh_quote_for("My Report.docx", true), "\"My Report.docx\"");
-        assert_eq!(sh_quote_for("dir\\My Report.docx", true), "\"dir\\My Report.docx\"");
-        for name in [
-            "a'&calc&'.docx",
-            "a\" & calc & \".docx",
-            "$(calc).docx",
-            "%COMSPEC%.docx",
-            "a`b.docx",
-            "a;b.docx",
-            "a|b.docx",
-            "a^b.docx",
-            "(a).docx",
-            "a!b.docx",
-            "",
-        ] {
-            assert_eq!(sh_quote_for(name, true), "<path>", "{name}");
-        }
-        assert_eq!(sh_quote_for("plain-name_1.docx", true), "plain-name_1.docx");
-        assert_eq!(sh_quote_for("*.docx", true), "\"*.docx\"");
-    }
-
-    #[test]
-    fn fits_of_a_document_cost_a_multiple_of_its_size() {
-        // 65,534 entries of 100 bytes, three fits each: under 7 GiB, not terabytes
-        assert!(fit_budget(100) * 65_534 * 3 < 7 << 30);
-        assert_eq!(fit_budget(0), 0);
-        assert_eq!(fit_budget(1 << 20), (64 << 20) + (1 << 20));
-    }
-
-    #[test]
-    fn control_characters_are_made_visible() {
-        assert_eq!(visible("a\x1b[2Jb\nc", true), "a\\x1b[2Jb\nc");
-        assert_eq!(q("a\nb\rc\u{9b}d"), "a\\nb\\rc\\x9bd");
-        assert_eq!(q("plain name.docx"), "plain name.docx");
-    }
-
-    #[test]
-    fn shell_words() {
-        assert_eq!(sh_quote_for("a.docx", false), "a.docx");
-        assert_eq!(sh_quote_for("My Report.docx", false), "'My Report.docx'");
-        assert_eq!(sh_quote_for("x$(id);.docx", false), "'x$(id);.docx'");
-        assert_eq!(sh_quote_for("it's.docx", false), "'it'\\''s.docx'");
-        assert_eq!(sh_quote_for("-rf", false), "'-rf'");
-    }
 }

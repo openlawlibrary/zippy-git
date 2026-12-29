@@ -53,7 +53,6 @@ pub struct Policy {
     pub flush_offsets: Vec<u64>,
     pub break_kind: u8,
     pub preflate: Option<Vec<u8>>,
-    pub raw: bool,
     pub profile: Option<String>,
     pub deflate: Option<String>,
     pub events: String,
@@ -255,17 +254,14 @@ pub fn decode_bytes(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub fn encode_gaps(offsets: &[u64]) -> Result<String> {
+pub fn encode_gaps(offsets: &[u64]) -> String {
     let mut prev = 0u64;
     let mut out = Vec::with_capacity(offsets.len());
     for &o in offsets {
-        if o <= prev {
-            return Err(perr(format!("break offsets must increase: {offsets:?}")));
-        }
         out.push((o - prev).to_string());
         prev = o;
     }
-    Ok(out.join(","))
+    out.join(",")
 }
 
 pub fn decode_gaps(text: &str) -> Result<Vec<u64>> {
@@ -334,7 +330,7 @@ fn field_values(e: &Entry) -> [String; 15] {
 }
 
 /// The decoded values of one entry's fields.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Vals {
     ver: u16,
     flags: u16,
@@ -423,58 +419,6 @@ fn valid_fallback(s: &str) -> bool {
         && b[1..].iter().all(|&c| c.is_ascii_alphanumeric() || b".+-".contains(&c))
 }
 
-pub fn valid_deflate(s: &str) -> bool {
-    // (zlib|ng)-[0-9]-[1-9]-(9|1[0-5])-[0-4]
-    let parts: Vec<&str> = s.split('-').collect();
-    parts.len() == 5
-        && (parts[0] == "zlib" || parts[0] == "ng")
-        && parts[1].len() == 1
-        && parts[1].as_bytes()[0].is_ascii_digit()
-        && parts[2].len() == 1
-        && (b'1'..=b'9').contains(&parts[2].as_bytes()[0])
-        && matches!(parts[3], "9" | "10" | "11" | "12" | "13" | "14" | "15")
-        && parts[4].len() == 1
-        && (b'0'..=b'4').contains(&parts[4].as_bytes()[0])
-}
-
-pub fn valid_events(s: &str) -> bool {
-    // (0|[1-9][0-9]*)[BPSF]+(,[1-9][0-9]*[BPSF]+)*
-    for (n, item) in s.split(',').enumerate() {
-        let digits = item.bytes().take_while(|c| c.is_ascii_digit()).count();
-        let (num, modes) = item.split_at(digits);
-        if num.is_empty() || modes.is_empty() || !modes.bytes().all(|c| b"BPSF".contains(&c)) {
-            return false;
-        }
-        if num.starts_with('0') && (n > 0 || num.len() > 1) {
-            return false;
-        }
-    }
-    true
-}
-
-pub fn valid_codec(s: &str) -> bool {
-    // bzip2-[1-9]|lzma-[0-9]e?-[0-9a-f]{8,64}
-    if let Some(l) = s.strip_prefix("bzip2-") {
-        return l.len() == 1 && (b'1'..=b'9').contains(&l.as_bytes()[0]);
-    }
-    if let Some(rest) = s.strip_prefix("lzma-") {
-        let b = rest.as_bytes();
-        if b.is_empty() || !b[0].is_ascii_digit() {
-            return false;
-        }
-        let mut i = 1;
-        if b.get(i) == Some(&b'e') {
-            i += 1;
-        }
-        if b.get(i) != Some(&b'-') {
-            return false;
-        }
-        let h = &b[i + 1..];
-        return (8..=64).contains(&h.len()) && h.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c));
-    }
-    false
-}
-
 fn valid_tree(s: &str) -> bool {
     // SHA-1 repositories only: the container and libgit2 here know no other
     s.len() == 40 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
@@ -486,8 +430,10 @@ fn valid_hash(s: &str) -> bool {
 
 // --- whole pointer ---------------------------------------------------------------
 
-/// The pointer text. `profile` is a profile name, FALLBACK_PROFILE or
+/// The pointer text. `profile` is a profile's description, FALLBACK_PROFILE or
 /// ORIGINAL_PROFILE; `fallback` names the tool that made preflate corrections.
+/// What may stand together is `parse`'s to say: clean reads back every pointer
+/// it writes.
 pub fn write(
     tree_oid: &str,
     doc_hash: &str,
@@ -497,11 +443,6 @@ pub fn write(
     archive_comment: &[u8],
     layout: bool,
 ) -> Result<String> {
-    if let Some(f) = fallback
-        && (profile == ORIGINAL_PROFILE || !valid_fallback(f))
-    {
-        return Err(perr(format!("bad FALLBACK {} for PROFILE {}", py_repr(f), py_repr(profile))));
-    }
     let head = [
         format!("{POINTER_MAGIC} {POINTER_NOTICE}"),
         format!("VERSION {}", format_version(VERSION)),
@@ -512,14 +453,11 @@ pub fn write(
     if profile == ORIGINAL_PROFILE {
         return Ok(head.join("\n") + "\n");
     }
-    if entries.is_empty() {
-        return Err(perr("a document without zip entries cannot be recorded"));
-    }
     let rows: Vec<[String; 15]> = entries.iter().map(field_values).collect();
     let defaults: Vec<String> =
         (0..15).map(|k| most_common(&rows.iter().map(|r| r[k].as_str()).collect::<Vec<_>>())).collect();
     let mut lines: Vec<String> = head.to_vec();
-    if let Some(f) = fallback.filter(|f| !f.is_empty()) {
+    if let Some(f) = fallback {
         lines.push(format!("FALLBACK {f}"));
     }
     if !archive_comment.is_empty() || layout {
@@ -536,7 +474,7 @@ pub fn write(
         "DEFAULTS {}",
         FIELD_KEYS.iter().zip(&defaults).map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")
     ));
-    for (n, (e, r)) in entries.iter().zip(&rows).enumerate() {
+    for (e, r) in entries.iter().zip(&rows) {
         let mut parts = vec![encode_name(&e.name_raw)?];
         for k in 0..15 {
             if r[k] != defaults[k] {
@@ -544,89 +482,33 @@ pub fn write(
             }
         }
         let pol = &e.policy;
-        let bad_entry = |what: &str| perr(format!("{what} {}", py_repr(&e.name)));
-        if let Some(own) = pol.profile.as_deref().filter(|p| !p.is_empty()) {
-            if own == profile
-                || own == FALLBACK_PROFILE
-                || own == ORIGINAL_PROFILE
-                || !valid_profile(own)
-                || pol.preflate.is_some()
-                || pol.raw
-            {
-                return Err(perr(format!("bad profile {} for entry {}", py_repr(own), py_repr(&e.name))));
-            }
+        if let Some(own) = &pol.profile {
             parts.push(format!("profile={own}"));
         }
         if !pol.flush_offsets.is_empty() {
             let key = if pol.break_kind == BREAK_FULL { "flush" } else { "breaks" };
-            parts.push(format!("{key}={}", encode_gaps(&pol.flush_offsets)?));
+            parts.push(format!("{key}={}", encode_gaps(&pol.flush_offsets)));
         }
         if let Some(pre) = &pol.preflate {
-            if fallback.is_none_or(|f| f.is_empty()) {
-                return Err(perr("preflate corrections without a FALLBACK line"));
-            }
             parts.push(format!("preflate={}", encode_b64(pre)));
         }
-        if pol.raw {
-            if !pol.flush_offsets.is_empty() || pol.preflate.is_some() {
-                return Err(bad_entry("raw entry also has breaks or preflate data:"));
-            }
-            parts.push("raw=1".to_string());
-        }
-        if let Some(d) = pol.deflate.as_deref().filter(|d| !d.is_empty()) {
-            if !valid_deflate(d)
-                || !pol.flush_offsets.is_empty()
-                || pol.preflate.is_some()
-                || pol.raw
-                || pol.profile.as_deref().is_some_and(|p| !p.is_empty())
-            {
-                return Err(bad_entry("bad deflate model for entry"));
-            }
+        if let Some(d) = &pol.deflate {
             parts.push(format!("deflate={d}"));
-            if !pol.events.is_empty() {
-                if !valid_events(&pol.events) {
-                    return Err(bad_entry("bad events for entry"));
-                }
-                parts.push(format!("events={}", pol.events));
-            }
-            if pol.residual {
-                parts.push("residual=1".to_string());
-            }
-        } else if let Some(c) = pol.codec.as_deref().filter(|c| !c.is_empty()) {
-            if !valid_codec(c)
-                || !pol.flush_offsets.is_empty()
-                || !pol.events.is_empty()
-                || pol.preflate.is_some()
-                || pol.raw
-                || pol.profile.as_deref().is_some_and(|p| !p.is_empty())
-            {
-                return Err(bad_entry("bad codec for entry"));
-            }
+        }
+        if !pol.events.is_empty() {
+            parts.push(format!("events={}", pol.events));
+        }
+        if let Some(c) = &pol.codec {
             parts.push(format!("codec={c}"));
-            if pol.residual {
-                parts.push("residual=1".to_string());
-            }
-        } else if !pol.events.is_empty() || pol.residual {
-            return Err(bad_entry("events or residual without a model for"));
+        }
+        if pol.residual {
+            parts.push("residual=1".to_string());
         }
         if pol.opaque {
-            if !pol.flush_offsets.is_empty()
-                || pol.preflate.is_some()
-                || pol.raw
-                || pol.profile.as_deref().is_some_and(|p| !p.is_empty())
-                || pol.deflate.as_deref().is_some_and(|p| !p.is_empty())
-                || pol.codec.as_deref().is_some_and(|p| !p.is_empty())
-                || pol.part.is_some()
-            {
-                return Err(bad_entry("opaque entry has other attributes:"));
-            }
             parts.push("opaque=1".to_string());
         }
         if let Some(p) = pol.part {
-            if p != n {
-                return Err(perr(format!("part={p} on entry {n}")));
-            }
-            parts.push(format!("part={n}"));
+            parts.push(format!("part={p}"));
         }
         lines.push(format!("ENTRY {}", parts.join(" ")));
     }
@@ -767,23 +649,7 @@ pub fn parse(text: &str) -> Result<Pointer> {
                 if !missing.is_empty() {
                     return Err(perr(format!("line {n}: DEFAULTS lacks {}", missing.join(", "))));
                 }
-                let mut vals = Vals {
-                    ver: 0,
-                    flags: 0,
-                    method: 0,
-                    time: 0,
-                    date: 0,
-                    made: 0,
-                    cdver: 0,
-                    cdtime: 0,
-                    cddate: 0,
-                    iattr: 0,
-                    eattr: 0,
-                    dd: 0,
-                    lextra: vec![],
-                    cextra: vec![],
-                    comment: vec![],
-                };
+                let mut vals = Vals::default();
                 for k in FIELD_KEYS {
                     let v = raw.iter().find(|(r, _)| *r == k).unwrap().1;
                     decode_field(&mut vals, k, v)?;
@@ -802,7 +668,7 @@ pub fn parse(text: &str) -> Result<Pointer> {
                 let mut vals = defs.clone();
                 let (mut kind, mut offs) = (BREAK_NONE, Vec::new());
                 let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-                let (mut pre, mut raw, mut prof) = (None, false, None);
+                let (mut pre, mut prof) = (None, None);
                 let (mut dfl, mut evs, mut resid) = (None, String::new(), false);
                 let (mut codec, mut part, mut opaque) = (None, None, false);
                 for kv in items {
@@ -824,34 +690,23 @@ pub fn parse(text: &str) -> Result<Pointer> {
                             offs = decode_gaps(v)?;
                         }
                         "preflate" => pre = Some(decode_b64(v)?),
-                        "raw" => {
-                            if v != "1" {
-                                return Err(perr(format!("line {n}: bad raw value {}", py_repr(v))));
-                            }
-                            raw = true;
-                        }
                         "profile" => {
-                            if !valid_profile(v)
-                                || v == FALLBACK_PROFILE
-                                || v == ORIGINAL_PROFILE
-                                || get(&head, "PROFILE").as_deref() == Some(v)
-                            {
-                                return Err(if valid_profile(v) || v == FALLBACK_PROFILE || v == ORIGINAL_PROFILE {
-                                    perr(format!("line {n}: bad profile {}", py_repr(v)))
-                                } else {
-                                    unknown_profile(v)
-                                });
+                            if v == FALLBACK_PROFILE || v == ORIGINAL_PROFILE {
+                                return Err(perr(format!("line {n}: bad profile {}", py_repr(v))));
+                            }
+                            if !valid_profile(v) {
+                                return Err(unknown_profile(v));
                             }
                             prof = Some(v.to_string());
                         }
                         "deflate" => {
-                            if !valid_deflate(v) {
+                            if crate::deduce::parse_params(v).is_none() {
                                 return Err(perr(format!("line {n}: bad deflate model {}", py_repr(v))));
                             }
                             dfl = Some(v.to_string());
                         }
                         "events" => {
-                            if !valid_events(v) {
+                            if crate::deduce::parse_events(v).is_none() {
                                 return Err(perr(format!("line {n}: bad events {}", py_repr(v))));
                             }
                             evs = v.to_string();
@@ -863,7 +718,7 @@ pub fn parse(text: &str) -> Result<Pointer> {
                             resid = true;
                         }
                         "codec" => {
-                            if !valid_codec(v) {
+                            if !crate::othermethods::valid_codec(v) {
                                 return Err(perr(format!("line {n}: bad codec {}", py_repr(v))));
                             }
                             codec = Some(v.to_string());
@@ -883,17 +738,17 @@ pub fn parse(text: &str) -> Result<Pointer> {
                         _ => unknown(format!("ENTRY key {}", py_repr(k)))?,
                     }
                 }
-                let count = [pre.is_some(), !offs.is_empty(), raw, dfl.is_some(), codec.is_some(), opaque]
+                let count = [pre.is_some(), !offs.is_empty(), dfl.is_some(), codec.is_some(), opaque]
                     .iter()
                     .filter(|b| **b)
                     .count();
                 if count > 1 {
                     return Err(perr(format!(
-                        "line {n}: more than one of flush/breaks, preflate, deflate, codec, opaque, raw"
+                        "line {n}: more than one of flush/breaks, preflate, deflate, codec, opaque"
                     )));
                 }
-                if prof.is_some() && (pre.is_some() || raw || dfl.is_some() || codec.is_some() || opaque) {
-                    return Err(perr(format!("line {n}: profile with preflate, deflate, codec, opaque or raw")));
+                if prof.is_some() && (pre.is_some() || dfl.is_some() || codec.is_some() || opaque) {
+                    return Err(perr(format!("line {n}: profile with preflate, deflate, codec or opaque")));
                 }
                 if (dfl.is_none() && !evs.is_empty()) || (dfl.is_none() && codec.is_none() && resid) {
                     return Err(perr(format!("line {n}: events or residual without a model")));
@@ -915,7 +770,6 @@ pub fn parse(text: &str) -> Result<Pointer> {
                 }
                 let mut ent = entry_from_values(name, &vals, kind, offs);
                 ent.policy.preflate = pre;
-                ent.policy.raw = raw;
                 ent.policy.profile = prof;
                 ent.policy.deflate = dfl;
                 ent.policy.events = evs;

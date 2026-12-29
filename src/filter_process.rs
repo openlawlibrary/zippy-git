@@ -2,7 +2,7 @@
 //! Running Filter Process", version 2: clean, smudge, delay). Delayed
 //! documents are rebuilt by worker threads, each with its own repository.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -213,16 +213,15 @@ impl Pool {
                 .name("zippy-smudge".into())
                 .spawn(move || {
                     crate::util::set_serial();
-                    let repo = Repository::open(&repo_path);
+                    let repo = Repository::open(&repo_path).map_err(|e| e.message().to_string());
                     loop {
                         let job = jrx.lock().unwrap().recv();
                         let Ok((path, data)) = job else { break };
-                        let r = match &repo {
-                            Ok(repo) => crate::util::guard(|| smudge::smudge_bytes(Some(repo), &path, &data))
+                        let r = repo.as_ref().map_err(String::clone).and_then(|repo| {
+                            crate::util::guard(|| smudge::smudge_bytes(Some(repo), &path, &data))
                                 .and_then(|d| results.keep(d))
-                                .map_err(|e| e.0),
-                            Err(e) => Err(e.message().to_string()),
-                        };
+                                .map_err(|e| e.0)
+                        });
                         if dtx.send((path, r)).is_err() {
                             break;
                         }
@@ -292,8 +291,7 @@ struct Filter<R: Read, W: Write> {
     repo: Repository,
     jobs: usize,
     pool: Option<Pool>,
-    delayed: HashMap<String, ()>,
-    finished: HashMap<String, std::result::Result<Kept, String>>,
+    delayed: HashSet<String>,
     ready: HashMap<String, std::result::Result<Kept, String>>,
     pointers: HashMap<String, Vec<u8>>,
     /// bytes of pointer text held for delayed documents
@@ -372,12 +370,8 @@ impl<R: Read, W: Write> Filter<R, W> {
         if let Ok(mut idx) = self.repo.index() {
             let _ = idx.read(false);
         }
-        let cleaned =
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| clean::clean_bytes(&self.repo, path, data)))
-            {
-                Ok(r) => r,
-                Err(_) => Err(clean::CleanError::Failed(Error("internal error while cleaning (see above)".into()))),
-            };
+        let cleaned = crate::util::guard(|| Ok(clean::clean_bytes(&self.repo, path, data)))
+            .unwrap_or_else(|e| Err(clean::CleanError::Failed(e)));
         match cleaned {
             Ok(out) => self.success(&out),
             Err(e) => {
@@ -418,7 +412,7 @@ impl<R: Read, W: Write> Filter<R, W> {
                 .jobs
                 .send((path.to_string(), data.clone()))
                 .map_err(|_| Error("smudge threads are gone".into()))?;
-            self.delayed.insert(path.to_string(), ());
+            self.delayed.insert(path.to_string());
             self.pending_bytes += 2 * data.len() as i64;
             self.pointers.insert(path.to_string(), data);
             return self.status("delayed");
@@ -445,31 +439,19 @@ impl<R: Read, W: Write> Filter<R, W> {
     }
 
     fn list_available(&mut self) -> Result<()> {
+        let mut got = Vec::new();
+        if let Some(pool) = &self.pool {
+            // nothing to say yet: wait for one, git asks again until it has all
+            if !self.delayed.is_empty() {
+                got.push(pool.done.recv().map_err(|_| Error("smudge threads are gone".into()))?);
+            }
+            got.extend(pool.done.try_iter());
+        }
         let mut done: Vec<String> = Vec::new();
-        // Results that came in while git was sending more requests.
-        for (p, r) in self.finished.drain() {
+        for (p, r) in got {
             self.delayed.remove(&p);
             self.ready.insert(p.clone(), r);
             done.push(p);
-        }
-        if done.is_empty() && !self.delayed.is_empty() {
-            let pool = self.pool.as_ref().unwrap();
-            let first = pool.done.recv().map_err(|_| Error("smudge threads are gone".into()))?;
-            let mut got = vec![first];
-            while let Ok(more) = pool.done.try_recv() {
-                got.push(more);
-            }
-            for (p, r) in got {
-                self.delayed.remove(&p);
-                self.ready.insert(p.clone(), r);
-                done.push(p);
-            }
-        } else if let Some(pool) = &self.pool {
-            while let Ok((p, r)) = pool.done.try_recv() {
-                self.delayed.remove(&p);
-                self.ready.insert(p.clone(), r);
-                done.push(p);
-            }
         }
         let lines: Vec<String> = done.iter().map(|p| format!("pathname={p}")).collect();
         self.w.text(&lines)?;
@@ -488,31 +470,23 @@ impl<R: Read, W: Write> Filter<R, W> {
     }
 }
 
-/// The repository git is working on. git runs filters and hooks with
-/// GIT_DIR set when the repository is not simply above the current folder
-/// (`git --git-dir=X --work-tree=Y`, `git -C`, some worktree set-ups).
 /// Spill folders a killed filter left behind (whole documents inside):
 /// those untouched for a day are removed. Returns `git_dir`.
 fn sweep_spills(git_dir: &std::path::Path) -> PathBuf {
-    if let Ok(list) = std::fs::read_dir(git_dir) {
-        for e in list.flatten() {
-            let old = e
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age.as_secs() > 24 * 3600);
-            if old
-                && e.file_name().to_string_lossy().starts_with("zippy-delayed-")
-                && e.file_type().is_ok_and(|t| t.is_dir())
-            {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
+    for e in std::fs::read_dir(git_dir).into_iter().flatten().flatten() {
+        let day = std::time::Duration::from_secs(24 * 3600);
+        let old =
+            |m: std::fs::Metadata| m.is_dir() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age > day));
+        if e.file_name().to_string_lossy().starts_with("zippy-delayed-") && e.metadata().is_ok_and(old) {
+            let _ = std::fs::remove_dir_all(e.path());
         }
     }
     git_dir.to_path_buf()
 }
 
+/// The repository git is working on. git runs filters and hooks with
+/// GIT_DIR set when the repository is not simply above the current folder
+/// (`git --git-dir=X --work-tree=Y`, `git -C`, some worktree set-ups).
 pub fn discover() -> Result<Repository> {
     if std::env::var_os("GIT_DIR").is_some_and(|v| !v.is_empty()) {
         return Ok(Repository::open_from_env()?);
@@ -523,45 +497,39 @@ pub fn discover() -> Result<Repository> {
 /// A private copy of stdout for the protocol, with stdout itself pointed at
 /// stderr so that stray prints cannot corrupt the pkt-line stream.
 #[cfg(unix)]
-fn private_stdout() -> Option<File> {
-    let proto_fd = unsafe { libc::dup(1) };
-    if proto_fd < 0 {
-        return None;
-    }
+fn private_stdout() -> std::io::Result<File> {
+    use std::os::fd::AsFd;
+    let proto = std::io::stdout().as_fd().try_clone_to_owned()?;
     unsafe { libc::dup2(2, 1) };
-    Some(unsafe { std::os::fd::FromRawFd::from_raw_fd(proto_fd) })
+    Ok(File::from(proto))
 }
 
 /// Windows: duplicate the standard output handle, then make stderr's handle
 /// the process's standard output (std's stdout looks it up on every write),
 /// and point the C runtime's fd 1 at stderr too for the C libraries.
 #[cfg(windows)]
-fn private_stdout() -> Option<File> {
+fn private_stdout() -> std::io::Result<File> {
     use std::os::windows::io::{AsHandle, AsRawHandle, RawHandle};
     const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn SetStdHandle(which: u32, handle: RawHandle) -> i32;
     }
-    let proto = std::io::stdout().as_handle().try_clone_to_owned().ok()?;
+    let proto = std::io::stdout().as_handle().try_clone_to_owned()?;
     let err = std::io::stderr().as_handle().as_raw_handle();
     if unsafe { SetStdHandle(STD_OUTPUT_HANDLE, err) } == 0 {
-        return None;
+        return Err(std::io::Error::last_os_error());
     }
     unsafe { libc::dup2(2, 1) };
-    Some(File::from(proto))
+    Ok(File::from(proto))
 }
 
 pub fn main() -> i32 {
     log::use_command("smudge");
-    // The protocol gets a private copy of stdout; stdout becomes stderr.
-    let Some(proto) = private_stdout() else {
-        eprintln!("[zippy] filter process failed: cannot duplicate stdout");
-        return 1;
-    };
-    let reader = PktReader { r: BufReader::with_capacity(1 << 16, std::io::stdin().lock()) };
-    let writer = PktWriter { w: BufWriter::with_capacity(1 << 16, proto) };
     let run = || -> Result<()> {
+        // The protocol gets a private copy of stdout; stdout becomes stderr.
+        let writer = PktWriter { w: BufWriter::with_capacity(1 << 16, private_stdout()?) };
+        let reader = PktReader { r: BufReader::with_capacity(1 << 16, std::io::stdin().lock()) };
         let repo = discover()?;
         let wd = repo.workdir().map(Path::to_path_buf).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         setup::ensure_repo(&wd);
@@ -576,8 +544,7 @@ pub fn main() -> i32 {
             repo,
             jobs: env_int("ZIPPY_JOBS", default_jobs()).max(1) as usize,
             pool: None,
-            delayed: HashMap::new(),
-            finished: HashMap::new(),
+            delayed: HashSet::new(),
             ready: HashMap::new(),
             pointers: HashMap::new(),
             pending_bytes: 0,

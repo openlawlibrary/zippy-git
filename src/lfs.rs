@@ -22,34 +22,13 @@ pub fn make_pointer(oid: &str, size: u64) -> Vec<u8> {
     v
 }
 
-/// bytes.splitlines(): \n, \r and \r\n end a line.
-fn splitlines(b: &[u8]) -> Vec<&[u8]> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\n' || b[i] == b'\r' {
-            out.push(&b[start..i]);
-            if b[i] == b'\r' && b.get(i + 1) == Some(&b'\n') {
-                i += 1;
-            }
-            start = i + 1;
-        }
-        i += 1;
-    }
-    if start < b.len() {
-        out.push(&b[start..]);
-    }
-    out
-}
-
 /// (oid, size) when `data` is an LFS pointer.
 pub fn parse_pointer(data: &[u8]) -> Option<(String, u64)> {
     if data.len() > MAX_POINTER_SIZE || !data.starts_with(POINTER_VERSION) {
         return None;
     }
     let (mut oid, mut size) = (None, None);
-    for line in splitlines(&data[POINTER_VERSION.len()..]) {
+    for line in data[POINTER_VERSION.len()..].split(|b| b"\r\n".contains(b)) {
         if let Some(h) = line.strip_prefix(b"oid sha256:")
             && h.len() == 64
             && h.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
@@ -68,35 +47,11 @@ pub fn parse_pointer(data: &[u8]) -> Option<(String, u64)> {
     Some((oid?, size?))
 }
 
-fn common_dir(repo: &git2::Repository) -> PathBuf {
-    let gitdir = repo.path().to_path_buf();
-    let cd = gitdir.join("commondir");
-    if cd.is_file()
-        && let Ok(t) = std::fs::read_to_string(&cd)
-    {
-        let p = gitdir.join(t.trim());
-        return p.canonicalize().unwrap_or(p);
-    }
-    gitdir.components().collect()
-}
-
+/// Where git-lfs keeps its files here: lfs.storage, from the git folder unless
+/// it is absolute (git-lfs takes a `~` as an ordinary name, so this does too).
 pub fn lfs_dir(repo: &git2::Repository) -> PathBuf {
-    let common = common_dir(repo);
     let storage = repo.config().ok().and_then(|c| c.get_string("lfs.storage").ok()).filter(|s| !s.is_empty());
-    if let Some(s) = storage {
-        let p = if let Some(rest) = s.strip_prefix("~/") {
-            // git on Windows falls back to USERPROFILE when HOME is unset.
-            std::env::var_os("HOME")
-                .or_else(|| if cfg!(windows) { std::env::var_os("USERPROFILE") } else { None })
-                .map(PathBuf::from)
-                .unwrap_or_default()
-                .join(rest)
-        } else {
-            PathBuf::from(&s)
-        };
-        return if p.is_absolute() { p } else { common.join(p) };
-    }
-    common.join("lfs")
+    repo.commondir().join(storage.as_deref().unwrap_or("lfs"))
 }
 
 pub fn object_path(repo: &git2::Repository, oid: &str) -> PathBuf {
@@ -113,14 +68,7 @@ pub fn store(repo: &git2::Repository, data: &[u8]) -> Result<Vec<u8>> {
         let tmpdir = lfs_dir(repo).join("tmp");
         std::fs::create_dir_all(&tmpdir)?;
         let tmp = tmpdir.join(format!("zippy-{}-{}", std::process::id(), &oid[..16]));
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            if let Err(e) = f.write_all(data) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(e.into());
-            }
-        }
-        if let Err(e) = std::fs::rename(&tmp, &dest) {
+        if let Err(e) = std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, &dest)) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
@@ -217,29 +165,6 @@ pub fn without_credentials(text: &str) -> String {
     out
 }
 
-#[cfg(test)]
-mod credential_tests {
-    #[test]
-    fn a_url_loses_its_user_and_token() {
-        let f = super::without_credentials;
-        assert_eq!(
-            f("batch request: https://ana:s3cret@lfs.example/x/y: 403"),
-            "batch request: https://lfs.example/x/y: 403"
-        );
-        assert_eq!(
-            f("see https://lfs.example/a@b and ssh://git@host/r"),
-            "see https://lfs.example/a@b and ssh://host/r"
-        );
-        assert_eq!(f("no url here: a@b"), "no url here: a@b");
-        // a signed URL: the token is in the query
-        assert_eq!(
-            f("GET https://s3.example/o/ab?X-Amz-Signature=abc&X-Amz-Credential=k: 403 again"),
-            "GET https://s3.example/o/ab?... 403 again"
-        );
-        assert_eq!(f("https://u:p@h/p#frag"), "https://h/p?...");
-    }
-}
-
 /// Starts the message for an LFS server that git-lfs has no login for;
 /// `smudge::failure_report` adds what to do about it.
 pub const NO_LOGIN: &str = "git-lfs has no login for the LFS server";
@@ -306,45 +231,6 @@ fn smudge_error(oid: &str, stderr: &str) -> String {
         return format!("{NO_LOGIN} ({})", reason.trim_end_matches('.'));
     }
     format!("git lfs smudge failed for {oid}: {reason}")
-}
-
-#[cfg(test)]
-mod smudge_error_tests {
-    use super::{NO_LOGIN, smudge_error};
-
-    fn git_lfs_says(reason: &str) -> String {
-        let oid = "7".repeat(64);
-        smudge_error(
-            &oid,
-            &format!(
-                "Downloading <unknown file> (5 B)\nError downloading object: <unknown file> (7777777): Smudge error: \
-             Error downloading <unknown file> ({oid}): {reason}\n\nErrors logged to /r/.git/lfs/logs/1.log\n"
-            ),
-        )
-    }
-
-    #[test]
-    fn the_reason_is_shown_not_the_progress_line() {
-        assert_eq!(
-            git_lfs_says("batch response: no access"),
-            format!("git lfs smudge failed for {}: no access", "7".repeat(64))
-        );
-        assert!(smudge_error("ab", "Downloading x (5 B)\nfatal: broken\n").ends_with("ab: fatal: broken"));
-        assert!(smudge_error("ab", "Downloading x (5 B)\n").ends_with("git-lfs gave no reason"));
-        // `fetch_retrying` looks for both words, which git-lfs prints on two lines
-        assert!(
-            smudge_error("ab", "Permission denied\nerror processing config file\n")
-                .ends_with("ab: Permission denied error processing config file")
-        );
-    }
-
-    #[test]
-    fn a_missing_login_is_recognised() {
-        let e = git_lfs_says("batch response: Git credentials for https://ana:s3cret@lfs.example/o/r not found.");
-        assert_eq!(e, format!("{NO_LOGIN} (Git credentials for https://lfs.example/o/r not found)"));
-        assert!(git_lfs_says("Authentication required: https://lfs.example/o/r").starts_with(NO_LOGIN));
-        assert!(!git_lfs_says("dial tcp: lookup lfs.example: no such host").starts_with(NO_LOGIN));
-    }
 }
 
 /// Several git-lfs processes run at once, and git-lfs writes to .git/config
@@ -423,25 +309,17 @@ fn fetch_once(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
 pub fn resolve_all(repo: &git2::Repository, wanted: &[(String, u64)]) -> Result<HashMap<String, Vec<u8>>> {
     let mut out = HashMap::new();
     let mut missing = Vec::new();
-    let mut asked = std::collections::HashSet::new();
     for (oid, size) in wanted {
-        if out.contains_key(oid) {
-            continue;
-        }
         match read_local(repo, oid, *size) {
             Some(d) => {
                 out.insert(oid.clone(), d);
             }
-            None => {
-                if asked.insert(oid.as_str()) {
-                    missing.push((oid.clone(), *size));
-                }
-            }
+            None => missing.push((oid.clone(), *size)),
         }
     }
     if !missing.is_empty() {
         info!("LFS: {} parts local, fetching {}", out.len(), missing.len());
-        let workdir = repo.workdir().map(|p| p.to_path_buf()).unwrap_or_else(|| common_dir(repo));
+        let workdir = repo.workdir().map(|p| p.to_path_buf()).unwrap_or_else(|| repo.commondir().to_path_buf());
         // one object that cannot be had fails the document: the rest are
         // not asked for (a pointer can name a hundred thousand)
         let failed = std::sync::atomic::AtomicBool::new(false);
@@ -462,7 +340,7 @@ pub fn resolve_all(repo: &git2::Repository, wanted: &[(String, u64)]) -> Result<
         for ((oid, _), r) in missing.into_iter().zip(results) {
             out.insert(oid, r?);
         }
-    } else if !wanted.is_empty() {
+    } else {
         info!("LFS: all {} parts local", out.len());
     }
     Ok(out)

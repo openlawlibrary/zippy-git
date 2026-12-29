@@ -30,13 +30,9 @@ pub fn profile_for(text: &str) -> Result<Prof> {
     if text == pointer::FALLBACK_PROFILE {
         return Ok(Prof::Fallback);
     }
-    match profiles::parse_spec(text) {
-        Some(p) => {
-            debug!("Profile {}", profiles::describe(&p));
-            Ok(Prof::Named(p))
-        }
-        None => Err(pointer::unknown_profile(text)),
-    }
+    let p = profiles::parse_spec(text).ok_or_else(|| pointer::unknown_profile(text))?;
+    debug!("Profile {}", profiles::describe(&p));
+    Ok(Prof::Named(p))
 }
 
 /// One file of a parts tree.
@@ -122,8 +118,6 @@ fn entry_part<'p>(
         Cow::Borrowed(raw)
     } else if lfh.method != METHOD_DEFLATE {
         return Err(Error(format!("Unsupported method {} for {}", lfh.method, ent.name)));
-    } else if pol.raw {
-        Cow::Borrowed(part(parts, &format!("{}/{}", ziplayout::RAW_DIR, ent.name))?)
     } else if let Some(model) = &pol.deflate {
         let m = deduce::parse_model(model, &pol.events)?;
         Cow::Owned(residual(deduce::compress(raw, &m)?)?)
@@ -135,13 +129,9 @@ fn entry_part<'p>(
             None => profile,
         };
         match own {
-            Prof::Fallback => {
-                return Err(Error(format!(
-                    "{}: PROFILE fallback, but the entry has neither preflate data nor raw=1",
-                    ent.name
-                )));
+            Prof::Fallback | Prof::Original => {
+                return Err(Error(format!("{}: nothing says how it was compressed", ent.name)));
             }
-            Prof::Original => return Err(Error("unknown compression profile kind: original".into())),
             Prof::Named(p) => {
                 let compress = || profiles::compress_entry(raw, &p, pol.break_kind, &pol.flush_offsets);
                 let blob = parts.files.get(&ziplayout::entry_path(n, ent)).and_then(|f| f.blob);
@@ -193,8 +183,7 @@ pub fn build_docx_bytes(
     for (n, r) in order.into_iter().zip(done) {
         by_entry[n] = Some(r);
     }
-    let mut f =
-        |n: usize, _: &Entry| by_entry[n].take().unwrap_or_else(|| Err(Error(format!("entry {n} asked for twice"))));
+    let mut f = |n: usize, _: &Entry| by_entry[n].take().expect("the writer asks for each entry once");
     if !layout {
         return ziplayout::write_archive(entries, &mut f, comment, None);
     }
@@ -224,9 +213,6 @@ fn wanted_parts(ptr: &Pointer) -> std::collections::HashSet<String> {
         w.insert(ziplayout::entry_path(n, e));
         if e.policy.residual {
             w.insert(ziplayout::residual_path(n, &e.name, e.policy.part));
-        }
-        if e.policy.raw {
-            w.insert(format!("{}/{}", ziplayout::RAW_DIR, e.name));
         }
     }
     w
@@ -276,7 +262,6 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
         odb: &git2::Odb,
         t: &git2::Tree,
         prefix: &str,
-        depth: usize,
         budget: &mut Budget,
         too_big: &dyn Fn() -> Error,
         wanted: &std::collections::HashSet<String>,
@@ -294,10 +279,6 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
                 continue;
             }
             if is_dir {
-                // .zippy/residual/.zippy/part/<n> is the deepest path zippy itself adds
-                if depth >= crate::util::MAX_NAME_DEPTH + 4 {
-                    return Err(Error("its parts tree is nested too deeply".into()));
-                }
                 if budget.trees == 0 {
                     return Err(Error("its parts tree lists a folder more than once".into()));
                 }
@@ -308,7 +289,6 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
                     odb,
                     &sub,
                     &format!("{path}/"),
-                    depth + 1,
                     budget,
                     too_big,
                     wanted,
@@ -360,7 +340,6 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
         &odb,
         tree,
         "",
-        0,
         &mut budget,
         &too_big,
         wanted,
@@ -382,11 +361,8 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &std::collection
         }
         wait_if_large(budget.bytes, &mut large);
         let mut contents = lfs::resolve_all(repo, &wanted)?;
-        for ((oid, size), paths) in pending {
+        for ((oid, _), paths) in pending {
             let data = contents.remove(&oid).ok_or_else(|| Error(format!("LFS object {oid} could not be fetched")))?;
-            if data.len() as u64 != size {
-                return Err(Error(format!("LFS object {oid} is {} bytes, its pointer says {size}", data.len())));
-            }
             let data = Arc::new(data);
             for p in paths {
                 parts.insert(p, PartFile { data: Arc::clone(&data), blob: None });
@@ -415,11 +391,6 @@ pub fn recreate_docx(repo: &Repository, ptr: &Pointer, path: &str) -> Result<Vec
         profile_for(n)?;
     }
     if let Some(fb) = &ptr.fallback {
-        if !preflate::is_available() {
-            return Err(Error(
-                "the pointer needs the fallback compression (preflate-rs), which ZIPPY_PREFLATE turns off here".into(),
-            ));
-        }
         let have = preflate::version();
         if &have != fb {
             return Err(Error(format!(
@@ -451,7 +422,7 @@ pub fn recreate_docx(repo: &Repository, ptr: &Pointer, path: &str) -> Result<Vec
     };
     let sha = sha256_hex(&docx);
     info!("Emit profile: {}, sha={sha}", ptr.profile);
-    if !ptr.hash.is_empty() && sha != ptr.hash {
+    if sha != ptr.hash {
         crate::error!("Hash mismatch. Expected: {}, Got: {sha} (profile={})", ptr.hash, ptr.profile);
         return Err(Error(format!(
             "rebuild does not match the committed hash (expected {}, got {sha}, profile={})",

@@ -57,12 +57,13 @@ fn sl(buf: &[u8], a: usize, b: usize) -> &[u8] {
     &buf[a..b.clamp(a, buf.len())]
 }
 
-fn need_u16(b: &[u8], off: usize) -> Result<u16> {
-    read_u16(b, off).ok_or_else(|| Error("unpack_from requires a buffer of at least 2 bytes".into()))
+/// Numbers of a zip record the caller knows to be whole.
+fn u16_at(b: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([b[off], b[off + 1]])
 }
 
-fn need_u32(b: &[u8], off: usize) -> Result<u32> {
-    read_u32(b, off).ok_or_else(|| Error("unpack_from requires a buffer of at least 4 bytes".into()))
+fn u32_at(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
 /// (central directory offset, size, archive comment, base).
@@ -140,28 +141,26 @@ pub fn read_entries(buf: &[u8], cd_off: u64, cd_size: u64, base: u64) -> Result<
     let end = cd_off.saturating_add(cd_size);
     while (p as u64) < end {
         if p + 46 > n {
-            return Err(Error(format!("unpack_from requires a buffer of at least {} bytes", p + 46)));
+            return Err(Error("its directory is cut short".into()));
         }
-        let sig = need_u32(buf, p)?;
-        if sig != SIG_CFH {
+        if u32_at(buf, p) != SIG_CFH {
             return Err(Error(format!("Invalid CFH signature at 0x{p:X}")));
         }
         if items.len() >= crate::util::MAX_ENTRIES {
             return Err(Error(format!("it has more than {} entries", crate::util::MAX_ENTRIES)));
         }
-        let made = need_u16(buf, p + 4)?;
-        let cd_ver = need_u16(buf, p + 6)?;
-        let cd_time = need_u16(buf, p + 12)?;
-        let cd_date = need_u16(buf, p + 14)?;
-        need_u32(buf, p + 16)?; // the CRC: read like the other fields, not needed
-        let csize = need_u32(buf, p + 20)? as u64;
-        let usize_ = need_u32(buf, p + 24)? as u64;
-        let nlen = need_u16(buf, p + 28)? as usize;
-        let xlen = need_u16(buf, p + 30)? as usize;
-        let clen = need_u16(buf, p + 32)? as usize;
-        let iattr = need_u16(buf, p + 36)?;
-        let eattr = need_u32(buf, p + 38)?;
-        let lfh_off = need_u32(buf, p + 42)? as u64;
+        let made = u16_at(buf, p + 4);
+        let cd_ver = u16_at(buf, p + 6);
+        let cd_time = u16_at(buf, p + 12);
+        let cd_date = u16_at(buf, p + 14);
+        let csize = u32_at(buf, p + 20) as u64;
+        let usize_ = u32_at(buf, p + 24) as u64;
+        let nlen = u16_at(buf, p + 28) as usize;
+        let xlen = u16_at(buf, p + 30) as usize;
+        let clen = u16_at(buf, p + 32) as usize;
+        let iattr = u16_at(buf, p + 36);
+        let eattr = u32_at(buf, p + 38);
+        let lfh_off = u32_at(buf, p + 42) as u64;
         p += 46;
         let name_raw = sl(buf, p, p + nlen);
         let extra_cd = sl(buf, p + nlen, p + nlen + xlen);
@@ -170,20 +169,20 @@ pub fn read_entries(buf: &[u8], cd_off: u64, cd_size: u64, base: u64) -> Result<
         let (usize_, csize, lfh_off) = zip64_values(extra_cd, usize_, csize, lfh_off);
         let lfh_off = lfh_off.saturating_add(base);
         if lfh_off.saturating_add(30) > n as u64 {
-            return Err(Error(format!("unpack_from requires a buffer of at least {} bytes", lfh_off + 30)));
+            return Err(Error(format!("an entry starts at {lfh_off}, past the end of the file")));
         }
         let lo = lfh_off as usize;
-        if need_u32(buf, lo)? != SIG_LFH {
+        if u32_at(buf, lo) != SIG_LFH {
             return Err(Error(format!("Invalid LFH signature at 0x{lo:X}")));
         }
-        let ver = need_u16(buf, lo + 4)?;
-        let gpf = need_u16(buf, lo + 6)?;
-        let method = need_u16(buf, lo + 8)?;
-        let dtime = need_u16(buf, lo + 10)?;
-        let ddate = need_u16(buf, lo + 12)?;
-        let lcsize = need_u32(buf, lo + 18)? as u64;
-        let lnlen = need_u16(buf, lo + 26)? as usize;
-        let lxlen = need_u16(buf, lo + 28)? as usize;
+        let ver = u16_at(buf, lo + 4);
+        let gpf = u16_at(buf, lo + 6);
+        let method = u16_at(buf, lo + 8);
+        let dtime = u16_at(buf, lo + 10);
+        let ddate = u16_at(buf, lo + 12);
+        let lcsize = u32_at(buf, lo + 18) as u64;
+        let lnlen = u16_at(buf, lo + 26) as usize;
+        let lxlen = u16_at(buf, lo + 28) as usize;
         let extra_lfh = sl(buf, lo + 30 + lnlen, lo + 30 + lnlen + lxlen);
         let data_off = lo as u64 + 30 + lnlen as u64 + lxlen as u64;
         let comp_len = if lcsize == 0 || lcsize == U32_MAX { csize } else { lcsize };
@@ -514,22 +513,11 @@ fn choose_profile(items: &[Item]) -> Result<(Option<&'static str>, Assign)> {
     Ok((Some(default.0), assign))
 }
 
-/// Fallback version, corrections per entry, entries it failed on and why.
-type Corrections = (Option<String>, BTreeMap<usize, Vec<u8>>, Vec<(usize, String)>);
+/// Corrections per entry, entries it failed on and why.
+type Corrections = (BTreeMap<usize, Vec<u8>>, Vec<(usize, String)>);
 
-/// The preflate tier for the entries in `only`.
-fn preflate_corrections(items: &[Item], only: &BTreeSet<usize>) -> Corrections {
-    let deflated: Vec<usize> =
-        (0..items.len()).filter(|&i| items[i].deflated() && !items[i].comp.is_empty() && only.contains(&i)).collect();
-    if deflated.is_empty() {
-        return (None, BTreeMap::new(), Vec::new());
-    }
-    if !preflate::is_available() {
-        let e = "the fallback compression (preflate-rs) is turned off by ZIPPY_PREFLATE";
-        warning!("fallback unavailable: {e}");
-        return (None, BTreeMap::new(), deflated.iter().map(|&i| (i, e.to_string())).collect());
-    }
-    let tool = preflate::version();
+/// The preflate tier for these deflated entries.
+fn preflate_corrections(items: &[Item], deflated: &BTreeSet<usize>) -> Corrections {
     let streams: Vec<&[u8]> = deflated.iter().map(|&i| items[i].comp).collect();
     let results = preflate::split(&streams);
     let mut corrections = BTreeMap::new();
@@ -546,12 +534,13 @@ fn preflate_corrections(items: &[Item], only: &BTreeSet<usize>) -> Corrections {
         }
     }
     info!(
-        "Fallback {tool}: {} of {} deflated entries, {} bytes of corrections",
+        "Fallback {}: {} of {} deflated entries, {} bytes of corrections",
+        preflate::version(),
         corrections.len(),
         deflated.len(),
         corrections.values().map(|c| c.len()).sum::<usize>()
     );
-    (Some(tool), corrections, failed)
+    (corrections, failed)
 }
 
 /// The exact model per entry, and the closest ones for the entries without.
@@ -580,7 +569,7 @@ fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deductions> {
             continue;
         }
         left -= size;
-        let key = crate::cache::key(items[i].comp, &hints, deduce::FIT_CANDIDATES);
+        let key = crate::cache::key(items[i].comp, &hints);
         let cached = key.as_deref().and_then(|k| crate::cache::get(k, items[i].raw(), items[i].comp));
         let r = match cached {
             Some(r) => {
@@ -588,7 +577,7 @@ fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deductions> {
                 r
             }
             None => {
-                let r = deduce::deduce(items[i].raw(), items[i].comp, &hints, deduce::FIT_CANDIDATES, false)?;
+                let r = deduce::deduce(items[i].raw(), items[i].comp, &hints)?;
                 if let Some(k) = &key {
                     crate::cache::put(k, &r);
                 }
@@ -622,30 +611,22 @@ enum ResModel {
     Codec(String),
 }
 
-enum Closest {
-    Models(Vec<Model>),
-    Codecs(Vec<String>),
-}
-
 /// Closest model, the patch from its output, and why the entry needs one.
 type Residual = (ResModel, Vec<u8>, String);
 
 fn residuals(
     items: &[Item],
     todo: &[(usize, String)],
-    closest: &HashMap<usize, Closest>,
+    models: &HashMap<usize, Vec<Model>>,
+    codecs: &BTreeMap<usize, Vec<String>>,
 ) -> Result<BTreeMap<usize, Residual>> {
     let mut out = BTreeMap::new();
     for (i, why) in todo {
         let i = *i;
         let (data, comp) = (items[i].raw(), items[i].comp);
         let (model, patch, have) = if othermethods::is_other(items[i].method) {
-            let codecs: &[String] = match closest.get(&i) {
-                Some(Closest::Codecs(c)) => c,
-                _ => &[],
-            };
             let mut best: Option<(String, Vec<u8>)> = None;
-            for c in codecs {
+            for c in &codecs[&i] {
                 let patch = crate::patch::make_patch(&othermethods::compress(c, data)?, comp);
                 if best.as_ref().is_none_or(|b| patch.len() < b.1.len()) {
                     best = Some((c.clone(), patch));
@@ -662,10 +643,7 @@ fn residuals(
                 wbits: 15,
                 strategy: 0,
             })];
-            let near: &[Model] = match closest.get(&i) {
-                Some(Closest::Models(m)) if !m.is_empty() => m,
-                _ => &default,
-            };
+            let near = models.get(&i).filter(|m| !m.is_empty()).map_or(&default[..], Vec::as_slice);
             let (m, patch) = deduce::best_residual(data, comp, near)?.unwrap();
             let have = deduce::compress(data, &m)?;
             (ResModel::Deflate(m), patch, have)
@@ -693,10 +671,8 @@ fn codec_models(items: &[Item]) -> Result<CodecModels> {
         if (it.raw().len() as u64) > left {
             // the document's search budget is spent: no search, a residual
             // against the first candidate
-            if let Some(first) = othermethods::candidates(it.method, it.comp)?.into_iter().next() {
-                closest.insert(i, vec![first]);
-                continue;
-            }
+            closest.insert(i, othermethods::candidates(it.method, it.comp)?.into_iter().take(1).collect());
+            continue;
         }
         left = left.saturating_sub(it.raw().len() as u64);
         let (codec, near) = othermethods::deduce(it.method, it.raw(), it.comp)?;
@@ -789,13 +765,7 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
         .filter(|it| it.is_dir && ziplayout::safe_name(&it.name))
         .map(|it| crate::util::rstrip(&it.name, "/").to_string())
         .collect();
-    let lay = match layout(buf, &items, comment) {
-        Ok(l) => l,
-        Err(e) => {
-            let parts = parts.into_iter().map(|(p, n)| (p, items[n].data.take().unwrap_or_default())).collect();
-            return Ok(Plan::Original { reason: format!("its zip layout cannot be described ({e})"), parts, dirs });
-        }
-    };
+    let lay = layout(buf, &items, comment)?;
 
     let (profile_name, assign) = choose_profile(&items)?;
     let mut unexplained: Vec<(usize, String)> = (0..items.len())
@@ -805,29 +775,25 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
     let mut rest: BTreeSet<usize> = (0..items.len())
         .filter(|&i| items[i].deflated() && !items[i].comp.is_empty() && !assign.contains_key(&i))
         .collect();
-    let (mut fallback, mut corrections) = (None, BTreeMap::new());
+    let mut corrections = BTreeMap::new();
     let mut models = BTreeMap::new();
-    let mut closest: HashMap<usize, Closest> = HashMap::new();
+    let mut closest = HashMap::new();
     if !rest.is_empty() {
         let (m, c) = deduce_models(&items, &rest)?;
         for i in m.keys() {
             rest.remove(i);
         }
         models = m;
-        closest.extend(c.into_iter().map(|(i, v)| (i, Closest::Models(v))));
+        closest = c;
     }
     if !rest.is_empty() {
-        let (f, c, failed) = preflate_corrections(&items, &rest);
-        fallback = f;
+        let (c, failed) = preflate_corrections(&items, &rest);
         corrections = c;
         unexplained.extend(failed);
     }
     let (codecs, codec_closest) = codec_models(&items)?;
-    for (&i, near) in &codec_closest {
-        unexplained.push((i, "no bzip2/LZMA model reproduces it".into()));
-        closest.insert(i, Closest::Codecs(near.clone()));
-    }
-    let residual = residuals(&items, &unexplained, &closest)?;
+    unexplained.extend(codec_closest.keys().map(|&i| (i, "no bzip2/LZMA model reproduces it".into())));
+    let residual = residuals(&items, &unexplained, &closest, &codec_closest)?;
     let profile = match profile_name {
         Some(p) => {
             info!("Recording compression profile: {p}");
@@ -835,7 +801,7 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
         }
         None => pointer::FALLBACK_PROFILE.to_string(),
     };
-    let fallback = if corrections.is_empty() { None } else { fallback };
+    let fallback = (!corrections.is_empty()).then(preflate::version);
     Ok(Plan::Pointer(Box::new(PointerPlan {
         items,
         profile,
@@ -923,7 +889,8 @@ pub fn write_tree(
     write(repo, &root)
 }
 
-/// The document's parts as a git tree and its pointer.
+/// The document's parts as a git tree and its pointer. On an error the caller
+/// stores the document whole.
 pub fn store_document(
     repo: &Repository,
     buf: &[u8],
@@ -932,25 +899,16 @@ pub fn store_document(
     display: &str,
 ) -> Result<(Oid, String)> {
     let plan = plan_document(buf)?;
-    let original = |reason: &str| {
-        warning!("{display}: stored whole: {reason}");
-        eprintln!(
-            "[zippy] {}: stored whole, not unpacked for rebuilding, because {}",
-            crate::util::q(display),
-            crate::util::q(reason)
-        );
-    };
     match plan {
         Plan::Original { reason, mut parts, dirs } => {
-            original(&reason);
+            warning!("{display}: stored whole: {reason}");
+            eprintln!(
+                "[zippy] {}: stored whole, not unpacked for rebuilding, because {}",
+                crate::util::q(display),
+                crate::util::q(&reason)
+            );
             parts.push((ziplayout::ORIGINAL.to_string(), Cow::Borrowed(buf)));
-            let tree = match write_tree(repo, parts, &dirs, lfs_exts) {
-                Ok(t) => t,
-                Err(e) => {
-                    original(&e.0);
-                    write_tree(repo, vec![(ziplayout::ORIGINAL.to_string(), Cow::Borrowed(buf))], &[], lfs_exts)?
-                }
-            };
+            let tree = write_tree(repo, parts, &dirs, lfs_exts)?;
             let text = pointer::write(&tree.to_string(), doc_hash, pointer::ORIGINAL_PROFILE, &[], None, b"", false)?;
             Ok((tree, text))
         }
@@ -992,17 +950,7 @@ pub fn store_document(
                     reasons.into_iter().collect::<Vec<_>>().join("; ")
                 );
             }
-            let tree = match write_tree(repo, files, &p.dirs, lfs_exts) {
-                Ok(t) => t,
-                Err(e) => {
-                    original(&e.0);
-                    let tree =
-                        write_tree(repo, vec![(ziplayout::ORIGINAL.to_string(), Cow::Borrowed(buf))], &[], lfs_exts)?;
-                    let text =
-                        pointer::write(&tree.to_string(), doc_hash, pointer::ORIGINAL_PROFILE, &[], None, b"", false)?;
-                    return Ok((tree, text));
-                }
-            };
+            let tree = write_tree(repo, files, &p.dirs, lfs_exts)?;
             let entries = pointer_entries(&p);
             info!(
                 "{} entries, profile {}, {} deduced, {} with preflate data, {} with a residual",
@@ -1046,18 +994,11 @@ fn pointer_entries(p: &PointerPlan) -> Vec<Entry> {
             None => (None, BREAK_NONE, Vec::new()),
         };
         let mut e = it.entry.clone();
-        let res = p.residual.get(&i).map(|r| r.0.clone());
-        let mut model: Option<Model> = p.models.get(&i).cloned();
-        let mut codec: Option<String> = p.codecs.get(&i).cloned();
-        if model.is_none() {
-            match res {
-                Some(ResModel::Deflate(m)) => model = Some(m),
-                Some(ResModel::Codec(c)) if codec.is_none() => codec = Some(c),
-                _ => {}
-            }
-        }
-        if codec.is_some() {
-            model = None;
+        let (mut model, mut codec) = (p.models.get(&i).cloned(), p.codecs.get(&i).cloned());
+        match p.residual.get(&i).map(|r| r.0.clone()) {
+            Some(ResModel::Deflate(m)) => model = Some(m),
+            Some(ResModel::Codec(c)) => codec = Some(c),
+            None => {}
         }
         e.policy = Policy {
             use_data_descriptor: e.policy.use_data_descriptor,
@@ -1065,7 +1006,6 @@ fn pointer_entries(p: &PointerPlan) -> Vec<Entry> {
             break_kind: if offs.is_empty() { BREAK_NONE } else { kind },
             flush_offsets: offs.clone(),
             preflate: p.corrections.get(&i).cloned(),
-            raw: false,
             profile: name.filter(|n| *n != p.profile).map(|n| n.to_string()),
             deflate: model.as_ref().map(|m| m.params_text()),
             events: model.as_ref().map(|m| m.events_text()).unwrap_or_default(),
@@ -1239,7 +1179,7 @@ pub const VERIFY_ENV: &str = "ZIPPY_VERIFY_CLEAN";
 /// would do it, and must come out with the same sha256. A pointer that fails
 /// is replaced by one that stores the document whole, so no pointer that
 /// cannot be checked out leaves this function. ZIPPY_VERIFY_CLEAN=0 skips
-/// the check (each tier has compared its own bytes already).
+/// the rebuild (each tier has compared its own bytes already).
 fn checked(
     repo: &Repository,
     docx: &[u8],
@@ -1249,24 +1189,16 @@ fn checked(
     tree: Oid,
     text: String,
 ) -> Result<(Oid, String)> {
-    if std::env::var(VERIFY_ENV).is_ok_and(|v| v == "0") {
-        return Ok((tree, text));
-    }
+    let verify = std::env::var(VERIFY_ENV).map_or(true, |v| v != "0");
     let r = pointer::parse(&text).and_then(|ptr| {
-        if ptr.hash != doc_hash || ptr.tree != tree.to_string() {
-            return Err(Error("the pointer does not read back as it was written".into()));
+        if verify {
+            crate::util::debug_fail("rebuild")?;
+            crate::smudge::recreate_docx(repo, &ptr, display)?;
+            crate::cache::mark_verified_text(repo, text.as_bytes());
         }
-        crate::util::debug_fail("rebuild")?;
-        crate::smudge::recreate_docx(repo, &ptr, display).map(|_| ())
+        Ok(())
     });
-    let Err(e) = r else {
-        crate::cache::mark_verified_text(repo, text.as_bytes());
-        return Ok((tree, text));
-    };
-    if text.contains(&format!("\nPROFILE {}\n", pointer::ORIGINAL_PROFILE)) {
-        // nothing simpler to fall back to: the stored copy itself does not read back
-        return Err(Error(format!("the stored copy of {display} does not read back: {e}")));
-    }
+    let Err(e) = r else { return Ok((tree, text)) };
     store_whole(repo, docx, doc_hash, lfs_exts, display, &format!("its rebuild check failed ({e})"))
 }
 

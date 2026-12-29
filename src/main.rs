@@ -92,41 +92,20 @@ fn repo_dir() -> Option<PathBuf> {
     if rc == 0 && !t.is_empty() { Some(PathBuf::from(t)) } else { None }
 }
 
-/// shutil.which: a path is checked as it is, a bare name on PATH.
+/// Whether a program of this name is on PATH.
 #[cfg(unix)]
-fn which(name: &str) -> bool {
+fn on_path(name: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    let ok = |p: &Path| p.is_file() && p.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false);
-    if name.contains('/') {
-        return ok(Path::new(name));
-    }
+    let ok = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     std::env::var_os("PATH").is_some_and(|ps| std::env::split_paths(&ps).any(|d| ok(&d.join(name))))
 }
 
-/// shutil.which on Windows: no executable bit, so a file counts when it has
-/// one of the PATHEXT extensions; a name without one is tried with each.
+/// Whether a program of this name is on PATH, with one of PATHEXT's extensions.
 #[cfg(windows)]
-fn which(name: &str) -> bool {
+fn on_path(name: &str) -> bool {
     let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
-    let exts: Vec<String> = pathext.split(';').filter(|e| !e.is_empty()).map(|e| e.to_ascii_lowercase()).collect();
-    let has_ext = |p: &Path| {
-        p.extension()
-            .is_some_and(|e| exts.iter().any(|x| x.trim_start_matches('.') == e.to_string_lossy().to_ascii_lowercase()))
-    };
-    let ok = |p: &Path| {
-        if has_ext(p) && p.is_file() {
-            return true;
-        }
-        exts.iter().any(|e| {
-            let mut s = p.as_os_str().to_owned();
-            s.push(e);
-            Path::new(&s).is_file()
-        })
-    };
-    if name.contains('/') || name.contains('\\') || name.contains(':') {
-        return ok(Path::new(name));
-    }
-    std::env::var_os("PATH").is_some_and(|ps| std::env::split_paths(&ps).any(|d| ok(&d.join(name))))
+    let ok = |d: &Path| pathext.split(';').any(|e| !e.is_empty() && d.join(format!("{name}{e}")).is_file());
+    std::env::var_os("PATH").is_some_and(|ps| std::env::split_paths(&ps).any(|d| ok(&d)))
 }
 
 fn filter_value(sub: &str) -> String {
@@ -180,7 +159,7 @@ fn install(args: &[String]) -> i32 {
             }
         }
     }
-    if !which("git-lfs") {
+    if !on_path("git-lfs") {
         println!("  note: git-lfs not found; zippy-lfs images cannot be uploaded or downloaded");
     }
     0
@@ -230,37 +209,28 @@ fn convert_cmd(args: &[String]) -> i32 {
     // Only files with filter=zippy: --renormalize on anything else would
     // also re-apply line-ending rules to files this command has no business with.
     let cwd = std::env::current_dir().unwrap_or_else(|_| repo.clone());
-    let mut ls = Command::new("git");
-    ls.args(["ls-files", "-z", "--full-name", "--"]).current_dir(&cwd);
+    let mut ls = vec!["ls-files", "-z", "--full-name", "--"];
     if paths.is_empty() {
-        ls.arg(":/");
+        ls.push(":/")
     } else {
-        ls.args(&paths);
+        ls.extend(paths)
     }
-    let listed = match ls.output() {
-        Ok(o) if o.status.success() => o.stdout,
-        Ok(o) => {
-            eprint!("{}", String::from_utf8_lossy(&o.stderr));
-            return o.status.code().unwrap_or(1);
-        }
+    let tracked = match track::git_bytes(&cwd, &ls, None).and_then(|listed| track::with_zippy_filter(&repo, &listed)) {
+        Ok(t) => t,
         Err(e) => {
-            eprintln!("git zippy convert: cannot run git: {e}");
+            eprintln!("git zippy convert: {e}");
             return 1;
         }
     };
-    let tracked = track::with_zippy_filter(&repo, &listed);
     let before = staged_documents(&repo);
     for chunk in tracked.chunks(100) {
         let mut c = Command::new("git");
         c.args(["--literal-pathspecs", "add", "--renormalize", "--"]).args(chunk).current_dir(&repo);
         c.env(clean::CONVERT_ENV, "1");
-        match c.status() {
-            Ok(st) if st.success() => {}
-            Ok(st) => return st.code().unwrap_or(1),
-            Err(e) => {
-                eprintln!("git zippy convert: cannot run git: {e}");
-                return 1;
-            }
+        // git has said why
+        let code = c.status().ok().and_then(|st| st.code()).unwrap_or(1);
+        if code != 0 {
+            return code;
         }
     }
     let after = staged_documents(&repo);
@@ -319,13 +289,9 @@ fn env_cmd() -> i32 {
         pointer::format_version(pointer::VERSION),
         pointer::OLDEST_MAJOR
     );
-    println!("zlib        {} ({})", zlib::zlib_version(), "built in");
+    println!("zlib        {} (built in)", zlib::zlib_version());
     println!("zlib-ng     {} (built in)", zlib::zlib_ng_version());
-    if preflate::is_available() {
-        println!("fallback    {} (built in)", preflate::version());
-    } else {
-        println!("fallback    MISSING ($ZIPPY_PREFLATE points nowhere)");
-    }
+    println!("fallback    {} (built in)", preflate::version());
     let (_, lfs) = git(&["lfs", "version"], None);
     println!("git-lfs     {}", if lfs.trim().is_empty() { "MISSING" } else { lfs.trim() });
     for scope in ["--global", "--local"] {
@@ -421,14 +387,9 @@ fn checkout_cmd(args: &[String]) -> i32 {
     }
     let status = track::checkout(&repo, &found).unwrap_or(1);
     let left = track::pointer_files(&repo, &found, None).unwrap_or_default();
-    println!("restored {} of {} document(s)", found.len() - left.len(), found.len());
-    if status != 0 {
-        status
-    } else if left.is_empty() {
-        0
-    } else {
-        1
-    }
+    let restored = found.iter().filter(|p| !left.contains(p) && repo.join(p).exists()).count();
+    println!("restored {restored} of {} document(s)", found.len());
+    if status == 0 && restored < found.len() { 1 } else { status }
 }
 
 fn worktree_pointers() -> i32 {

@@ -82,6 +82,18 @@ pub fn fit_breaks(
     memlevel: i32,
     strategy: i32,
 ) -> Result<Option<Vec<u64>>> {
+    fit_within(data, target, usize_, (level, memlevel, strategy), crate::util::fit_budget(data.len()))
+}
+
+/// `work`: the bytes all rounds together may compress. A round can compress
+/// megabytes before zlib writes a byte to compare.
+fn fit_within(
+    data: &[u8],
+    target: &[u8],
+    usize_: u64,
+    (level, memlevel, strategy): (i32, i32, i32),
+    mut work: u64,
+) -> Result<Option<Vec<u64>>> {
     let want = match block_ends(target, usize_) {
         Ok(w) => w,
         Err(_) => return Ok(None),
@@ -91,15 +103,13 @@ pub fn fit_breaks(
         return Ok(None);
     }
     let n = data.len();
-    // a round can compress megabytes before zlib writes a byte to compare
-    let mut work = crate::util::fit_budget(n);
-    let limit = want.len() + 1;
     let mut brks: Vec<u64> = Vec::new();
     let mut snap = Deflater::new(Engine::Zlib, level, 15, memlevel, strategy)?;
     let mut snap_in = 0usize;
     let mut snap_len = 0usize;
     let mut parked = BlockInflater::new(usize_ as usize)?;
-    for _ in 0..limit {
+    // each round takes at least one block end off the list, and none is left at the end
+    loop {
         let mut co = snap.try_clone()?;
         let mut new: Vec<u8> = Vec::new();
         let mut pos = snap_in;
@@ -131,10 +141,7 @@ pub fn fit_breaks(
         let mut h: Vec<u64>;
         let mut k;
         loop {
-            match probe.feed(&new[fed..]) {
-                Ok(ends) => seen.extend(ends.into_iter().filter(|&o| (snap_in as u64) < o && o < usize_)),
-                Err(_) => return Ok(None),
-            }
+            seen.extend(probe.feed(&new[fed..])?.into_iter().filter(|&o| (snap_in as u64) < o && o < usize_));
             fed = new.len();
             h = seen.iter().copied().collect();
             k = 0;
@@ -163,9 +170,6 @@ pub fn fit_breaks(
         if k < h.len() && h[k] < w[k] {
             return Ok(None); // zlib ends a block sooner than the original
         }
-        if k < h.len() && h[k] == w[k] {
-            return Ok(None); // same framing, different bytes
-        }
         let nxt = w[k] as usize;
         let mut co = snap.try_clone()?;
         let mut piece = Vec::new();
@@ -182,5 +186,4 @@ pub fn fit_breaks(
         snap_in = nxt;
         snap_len += piece.len();
     }
-    Ok(None)
 }

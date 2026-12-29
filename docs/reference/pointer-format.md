@@ -60,11 +60,11 @@ Used on `DEFAULTS` and, where they differ, on `ENTRY`:
 
 ## Entry fields
 
-At most one of `flush=`/`breaks=`, `preflate=`, `deflate=`, `codec=`, `opaque=` and `raw=` appears on an entry.
+At most one of `flush=`/`breaks=`, `preflate=`, `deflate=`, `codec=` and `opaque=` appears on an entry.
 
 | Field | Meaning |
 |---|---|
-| `profile=<profile>` | This part uses another [profile](#profile-text) than the `PROFILE` line. Never combined with `preflate=`, `deflate=` or `raw=`. |
+| `profile=<profile>` | This part uses another [profile](#profile-text) than the `PROFILE` line. Never combined with `preflate=`, `deflate=`, `codec=` or `opaque=`. |
 | `flush=<gaps>` | Word: uncompressed offsets of the full flushes inside the part |
 | `breaks=<gaps>` | Other producers: uncompressed offsets where blocks were cut early |
 | `preflate=<base64>` | preflate-rs corrections for this part |
@@ -74,7 +74,6 @@ At most one of `flush=`/`breaks=`, `preflate=`, `deflate=`, `codec=`, `opaque=` 
 | `residual=1` | With `deflate=` or `codec=`: the model is close but not exact; the patch to the original stream is at `.zippy/residual/<name>` (`.zippy/residual/.zippy/part/<n>` with `part=`) |
 | `part=<n>` | The entry's name can't be a path in the tree (a duplicate, another part's folder, `.` or `..`, a leading `/`, a `\` or `:`, a name git reserves such as `.git*` and its NTFS short forms, a path under `.zippy`, more than 32 path components); its plain bytes are at `.zippy/part/<n>[.ext]`. `n` is the entry's position, from 0 |
 | `opaque=1` | The entry can't be unpacked (encrypted, unsupported method, damaged); its stored bytes are at `.zippy/opaque/<n>` |
-| `raw=1` | Read but no longer written: the original compressed bytes are at `.zippy/raw/<name>` |
 
 `flush=`, `breaks=` and `events=` list gaps: the first number is the offset from the start of the part, each next one the distance from the previous one.
 

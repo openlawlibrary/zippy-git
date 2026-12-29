@@ -4,19 +4,15 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(u8)]
 pub enum Level {
-    Debug = 10,
-    Info = 20,
-    Warning = 30,
-    Error = 40,
+    Debug,
+    Info,
+    Warning,
+    Error,
 }
-
-static LEVEL: AtomicU8 = AtomicU8::new(0);
 
 struct Sink {
     command: String,
@@ -26,22 +22,13 @@ struct Sink {
 
 static SINK: Mutex<Option<Sink>> = Mutex::new(None);
 
-pub fn level() -> Level {
-    match LEVEL.load(Ordering::Relaxed) {
-        10 => Level::Debug,
-        20 => Level::Info,
-        30 => Level::Warning,
-        40 => Level::Error,
-        _ => {
-            let l = match std::env::var("ZIPPY_LOG").unwrap_or_default().trim().to_lowercase().as_str() {
-                "debug" => Level::Debug,
-                "info" => Level::Info,
-                _ => Level::Warning,
-            };
-            LEVEL.store(l as u8, Ordering::Relaxed);
-            l
-        }
-    }
+fn level() -> Level {
+    static LEVEL: OnceLock<Level> = OnceLock::new();
+    *LEVEL.get_or_init(|| match std::env::var("ZIPPY_LOG").unwrap_or_default().trim().to_lowercase().as_str() {
+        "debug" => Level::Debug,
+        "info" => Level::Info,
+        _ => Level::Warning,
+    })
 }
 
 pub fn enabled(l: Level) -> bool {
@@ -107,10 +94,8 @@ fn timestamp() -> String {
     )
 }
 
+/// The macros below ask `enabled` first; warnings and errors always are.
 pub fn write(l: Level, msg: &str) {
-    if !enabled(l) {
-        return;
-    }
     let name = match l {
         Level::Debug => "DEBUG",
         Level::Info => "INFO",
@@ -126,13 +111,13 @@ pub fn write(l: Level, msg: &str) {
         let path = std::env::current_dir().unwrap_or_default().join(format!("zippy_{cmd}.log"));
         // A repository can also carry the log's name as an ordinary file:
         // lines written into it would be part of the user's next commit.
-        let f = if tracked(&path) {
+        let f = if tracked(&path) == Some(true) {
             eprintln!("[zippy] not writing zippy_{cmd}.log: this repository tracks a file of that name");
             None
         } else {
             open_log(&path)
         };
-        if f.is_none() && !tracked(&path) && std::fs::symlink_metadata(&path).is_ok() {
+        if f.is_none() && tracked(&path) != Some(true) && std::fs::symlink_metadata(&path).is_ok() {
             eprintln!("[zippy] not writing zippy_{cmd}.log: it is a symbolic link or not a regular file");
         }
         sink.files.push((cmd.clone(), f));
@@ -143,21 +128,19 @@ pub fn write(l: Level, msg: &str) {
 }
 
 /// Whether the index (any stage) or HEAD holds the log's path.
-fn tracked(path: &std::path::Path) -> bool {
+fn tracked(path: &std::path::Path) -> Option<bool> {
     // as the filter finds its repository: GIT_DIR first
-    let Ok(repo) =
-        crate::filter_process::discover().or_else(|_| git2::Repository::discover(path.parent().unwrap_or(path)))
-    else {
-        return false;
-    };
-    let Some(rel) = repo.workdir().and_then(|w| {
-        let w = w.canonicalize().ok()?;
-        path.parent()?.canonicalize().ok()?.join(path.file_name()?).strip_prefix(&w).ok().map(|p| p.to_path_buf())
-    }) else {
-        return false;
-    };
+    let folder = path.parent()?;
+    let repo = crate::filter_process::discover().ok().or_else(|| git2::Repository::discover(folder).ok())?;
+    let rel = folder
+        .canonicalize()
+        .ok()?
+        .join(path.file_name()?)
+        .strip_prefix(repo.workdir()?.canonicalize().ok()?)
+        .ok()?
+        .to_path_buf();
     let in_index = repo.index().is_ok_and(|i| (0..=3).any(|stage| i.get_path(&rel, stage).is_some()));
-    in_index || repo.head().ok().and_then(|h| h.peel_to_tree().ok()).is_some_and(|t| t.get_path(&rel).is_ok())
+    Some(in_index || repo.head().ok()?.peel_to_tree().ok()?.get_path(&rel).is_ok())
 }
 
 /// The log is in the working tree, which a repository fills: a commit can
@@ -182,10 +165,7 @@ fn open_log(path: &std::path::Path) -> Option<File> {
         o.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself
     }
     let f = o.open(path).ok()?;
-    if !f.metadata().ok()?.file_type().is_file() {
-        return None;
-    }
-    Some(f)
+    f.metadata().ok()?.is_file().then_some(f)
 }
 
 #[macro_export]
