@@ -28,6 +28,7 @@ Needs Rust 1.89 or newer, a C compiler and CMake.
 ```bash
 cargo build --release
 cargo suite            # every test; one file: cargo suite branches::
+cargo coverage         # the lines of src/ that no test runs; needs cargo-llvm-cov
 ```
 
 Before every commit, both without a complaint:
@@ -37,6 +38,8 @@ cargo fmt --check                          # layout: rustfmt.toml, lines up to 1
 cargo clippy --all-targets -- -D warnings  # code quality; also on Windows when cfg(windows) code changed
 ```
 
+CI (`.github/workflows/ci.yml`) runs both, the suite on Linux and Windows, and coverage. Its Rust version is fixed there; raise it by hand.
+
 A warning that is wrong gets an `#[allow(...)]` on that one statement, with the reason.
 
 The tests are described in `tests/README.md`. They run the finished program. Unit tests, for what git cannot reach, are in `src/<module>/tests.rs`, apart from the code so that coverage counts only the program.
@@ -45,7 +48,7 @@ The tests are described in `tests/README.md`. They run the finished program. Uni
 - Run it a second time with `ZIPPY_TEST_AUTOCRLF=true`. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
 - Cover every change with a test, and see that test fail without the change.
 
-Last full results (2026-12-29): Linux 598 passed, with `core.autocrlf` false and true; Windows 569, with true (29 tests need Linux); unit tests 94 on both.
+Last full results (2026-12-29): Linux 598 passed, with `core.autocrlf` false and true; Windows 569, with true (29 tests need Linux); unit tests 94 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
 
 ## 3. Rules that must hold
 
@@ -80,7 +83,8 @@ Waiting for the owner:
 
 | Topic | Recommendation |
 |---|---|
-| CI | GitHub Actions on Linux and Windows: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo suite`; `cargo deny` for advisories and licences. |
+| CI: licences and advisories | Add `cargo deny` to `.github/workflows/ci.yml`. |
+| CI: a minimum for coverage | 98% of lines (`--fail-under-lines 98`); it is 99% now. |
 | Message when a hook cannot find `git-zippy` | Say which program is missing and how to remove the hook, as git-lfs does. Today the hook only fails. |
 
 To do, no decision needed:

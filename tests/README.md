@@ -34,6 +34,23 @@ ZIPPY_BIN=/tmp/zippy/git-zippy cargo test --release --test suite
 
 Each test has its own home folder, git settings, origin and clones in the system's temporary folder. Your own git settings are not read or changed.
 
+## Coverage
+
+```bash
+cargo install cargo-llvm-cov   # once
+cargo coverage
+```
+
+This runs every test again and writes `target/llvm-cov/html/index.html`: each file of `src/`, with the lines no test ran in red. Processes that git starts, filters and hooks, are counted too. It takes several times as long as `cargo suite`, so time limits in tests are longer then.
+
+Ten lines or so stay red on purpose: checks of zippy's own work that only a bug could fail, the limit of 4 GiB of parts, and the process that ends itself at its memory limit, which leaves no record. Any other red line is new code without a test, or code nothing reaches: test it or remove it.
+
+A line that ran is not a line that was checked.
+
+## CI
+
+`.github/workflows/ci.yml` runs for every pull request and every push to `main`: format and lint, `cargo suite` on Linux and Windows, and coverage. The coverage table is on the run's summary page, and the pages with the lines are its `coverage` download.
+
 ## What is tested where
 
 | Files in `suite/` | |
