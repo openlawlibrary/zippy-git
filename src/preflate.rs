@@ -149,3 +149,6 @@ pub fn recreate(pairs: &[(&[u8], &[u8])]) -> Result<Vec<Vec<u8>>> {
     .map(|r| r.map_err(Error))
     .collect()
 }
+
+#[cfg(test)]
+mod tests;

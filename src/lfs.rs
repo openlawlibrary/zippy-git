@@ -345,3 +345,6 @@ pub fn resolve_all(repo: &git2::Repository, wanted: &[(String, u64)]) -> Result<
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;

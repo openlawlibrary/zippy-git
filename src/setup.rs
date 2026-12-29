@@ -408,3 +408,6 @@ fn uses_lfs(repo_dir: &Path) -> bool {
         .map(|b| String::from_utf8_lossy(&b).split_whitespace().any(|t| t == "filter=lfs"))
         .unwrap_or(false)
 }
+
+#[cfg(test)]
+mod tests;

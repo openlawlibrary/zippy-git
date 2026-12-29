@@ -187,3 +187,6 @@ fn fit_within(
         snap_len += piece.len();
     }
 }
+
+#[cfg(test)]
+mod tests;

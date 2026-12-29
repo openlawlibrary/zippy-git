@@ -1,0 +1,81 @@
+# The test suite
+
+The tests run the finished program the way a user does, through `git` and `git zippy`, and read the results back the same way. They need nothing but Rust, git and git-lfs.
+
+Unit tests are in `src/<module>/tests.rs`. They are for what a user cannot reach through git, or only with a very unusual document: the searches in `deduce` and `breaks`, the pointer parser, damaged zip structures. Everything else belongs in the suite.
+
+```bash
+cargo suite                    # every test, one to two minutes on Linux, about 17 on Windows
+cargo suite branches::         # one file
+cargo suite push_race          # every test with this in its name
+```
+
+`cargo suite` is short for `cargo test` with the build in which tests can make zippy fail on purpose (`.cargo/config.toml`). With a plain `cargo test --release` those tests show as ignored.
+
+## Settings
+
+Environment variables, so they work with every form of the command:
+
+| Variable | Default | |
+|---|---|---|
+| `ZIPPY_BIN` | the program cargo built | test another `git-zippy`, for example an unpacked download |
+| `ZIPPY_CORPUS` | none | a folder with your own documents to test as well. Never commit them. |
+| `ZIPPY_TEST_AUTOCRLF` | `false` | `core.autocrlf` everywhere; `true` is the usual setting on Windows |
+| `ZIPPY_TEST_TIMEOUT` | `600` | seconds one git command may take |
+| `ZIPPY_TEST_SEEDS`, `ZIPPY_TEST_STEPS` | `3`, `15` | random scenarios: how many, and how long |
+| `ZIPPY_TEST_FIRST_SEED` | `0` | repeat one random scenario: its number is in the failure |
+| `ZIPPY_UPDATE_GOLDEN` | off | `1` writes the saved pointers instead of comparing |
+
+```bash
+ZIPPY_TEST_AUTOCRLF=true cargo suite
+ZIPPY_CORPUS=~/documents cargo suite corpus
+ZIPPY_BIN=/tmp/zippy/git-zippy cargo test --release --test suite
+```
+
+Each test has its own home folder, git settings, origin and clones in the system's temporary folder. Your own git settings are not read or changed.
+
+## What is tested where
+
+| Files in `suite/` | |
+|---|---|
+| `roundtrip`, `plain_documents`, `windows_names` | documents of every kind come back byte for byte |
+| `golden` | saved documents and pointers in `golden/<pointer version>/`: every released version stays readable, and the same document still gives the same pointer |
+| `clean`, `filter_modes`, `parallel_checkout` | the filters: what is skipped, the long-running and the single-file filter, threads |
+| `branches`, `history`, `git_features` | what git can do with a repository: switch, merge, rebase, stash, gc, worktrees, archive |
+| `collaboration`, `local_ref`, `data_safety`, `partial_clone` | several users and remotes; unpushed and staged versions survive |
+| `verify`, `install` | those commands |
+| `errors_*`, `robustness` | broken documents, pointers, arguments and pushes: nothing is lost, and the message says what to do |
+| `failures` | what stands around zippy fails: git or git-lfs is missing, a file is locked, the disk is full |
+| `settings` | the search cache, the logs, searches and checks turned off, `lfs.storage` |
+| `limits`, `messages`, `remotes` | bounds on memory and time; what is printed and logged; what goes to a remote and what is taken from it |
+| `lfs_login` | an LFS server that wants a login |
+| `random_operations` | random user actions, with every check after each step |
+| `known_gaps` | known problems. A test here fails once its problem is solved: move it then. |
+
+## Write a test
+
+```rust
+#[test]
+fn second_user_gets_the_edit() {
+    // an origin and a clone that pushed a.docx, with an image in LFS
+    let (scenario, ana) = pushed(Pushed::default());
+    let ben = scenario.clone("ben");
+
+    let edited = ana.edit_and_commit("a.docx", "new title");
+    ana.push();
+    ben.pull(None);
+
+    assert!(ben.read("a.docx") == edited.bytes());
+    checks::fresh_clone(&scenario); // every pushed version, in a new clone
+}
+```
+
+- Put it in the file of its topic. One test, one behaviour; the name says what must hold.
+- The same test for several inputs: the `cases!` macro in `suite/main.rs`.
+- Documents are generated: `document("docx").text(20, 1).images(2, 5000, 1)`. Never add a real one.
+- `scenario.rs` has the users and remotes, `tasks.rs` what they do, `checks.rs` what must hold, `git.rs` single commands and pointers, `container.rs` trees made by hand.
+- To see a test fail, break the code it covers. A test that never failed proves little.
+
+## A new pointer version
+
+`ZIPPY_UPDATE_GOLDEN=1 cargo suite golden::` writes the pointers of the version this build writes to `golden/<version>/`, for the documents of the newest set. It never changes an older set. If it changes files of a version that is already released, the build is wrong, not the saved pointer.

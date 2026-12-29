@@ -14,8 +14,12 @@ path = "src/main.rs"
 
 [features]
 # For the test suite only: ZIPPY_DEBUG_FAIL makes a named step fail or panic.
-# Never in a release build: cargo build --release --features fault-injection --target-dir target-test
+# Never in a release build; `cargo suite` builds it into target-test.
 fault-injection = []
+
+# `cargo coverage` sets it: time limits in tests are longer then.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)'] }
 
 [dependencies]
 # libgit2 without network transports: zippy talks to remotes through the git CLI.

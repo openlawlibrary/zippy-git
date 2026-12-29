@@ -39,4 +39,10 @@ python packaging/test_download.py
 
 This installs from the newest download in `dist/` with a temporary home folder, stores and restores a document, and upgrades. Your own git settings and `PATH` stay as they are.
 
-Run the black-box suite against the unpacked program too (see the [README](../../README.md#documentation-and-tests)): it is built with other settings than `cargo build` uses.
+Run the test suite against the unpacked program too, because it is built with other settings than `cargo build` uses:
+
+```bash
+ZIPPY_BIN=/path/to/unpacked/git-zippy cargo test --release --test suite
+```
+
+In PowerShell, set the variable first: `$env:ZIPPY_BIN = "C:\path\to\unpacked\git-zippy.exe"`.

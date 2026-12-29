@@ -589,3 +589,6 @@ pub fn crc32_of(data: &[u8]) -> u32 {
     }
     c as u32
 }
+
+#[cfg(test)]
+mod tests;

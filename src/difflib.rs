@@ -164,3 +164,6 @@ pub fn opcodes_within(a: &[u8], b: &[u8], work: u64) -> Option<Vec<Opcode>> {
     }
     Some(answer)
 }
+
+#[cfg(test)]
+mod tests;

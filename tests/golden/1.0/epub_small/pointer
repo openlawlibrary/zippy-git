@@ -1,0 +1,11 @@
+ZIPPY-POINTER git-zippy document; run 'git zippy install', then 'git zippy checkout'
+VERSION 1.0
+TREE af03efefbc1508ce464ebeb7f96fc163f7bddbac
+HASH 5c34800a5fb8fd1aa56639de3606ce634c999a36510f83c5fc198facae36432e
+PROFILE zlib-6-8-15-0
+DEFAULTS ver=20 flags=0 method=8 time=6275 date=22562 made=788 cdver=20 cdtime=6275 cddate=22562 iattr=0 eattr=27525120 dd=0 lextra= cextra= comment=
+ENTRY mimetype method=0
+ENTRY META-INF/container.xml
+ENTRY OEBPS/content.opf
+ENTRY OEBPS/chapter1.xhtml
+ENTRY OEBPS/style.css

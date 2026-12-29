@@ -1,0 +1,4 @@
+# The same bytes on every system, whatever core.autocrlf says.
+* text=auto eol=lf
+# Saved documents and pointers: compared byte for byte.
+tests/golden/** -text

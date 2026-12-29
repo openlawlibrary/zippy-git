@@ -1,0 +1,4 @@
+# `cargo suite`: every test. The program is built so that tests can make it
+# fail on purpose, in its own folder: target/release keeps the normal one.
+[alias]
+suite = "test --release --features fault-injection --target-dir target-test --no-fail-fast"

@@ -326,3 +326,6 @@ pub fn deduce(method: u16, data: &[u8], comp: &[u8]) -> Result<(Option<String>, 
     scored.sort();
     Ok((None, scored.into_iter().map(|t| t.2).collect()))
 }
+
+#[cfg(test)]
+mod tests;

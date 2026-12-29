@@ -424,3 +424,6 @@ pub fn max_unpacked() -> u64 {
 pub fn max_parts_bytes() -> u64 {
     max_unpacked().max(4u64 << 30)
 }
+
+#[cfg(test)]
+mod tests;

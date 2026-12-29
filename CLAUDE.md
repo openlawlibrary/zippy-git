@@ -5,7 +5,7 @@ A git extension that stores zip-based documents (.docx, .odt, .epub) **unpacked*
 - Names: the project, package and repository are `zippy-git`; the binary is `git-zippy`, because git finds the command `git zippy` by that file name. Every pointer starts with `ZIPPY-POINTER git-zippy document`; changing that text changes every pointer.
 - Source: `github.com/openlawlibrary/zippy-git`, public. **Never commit** real documents or their pointers, names of private repositories, folders or documents, or security audit findings.
 - Version 0.1.0, not released yet. Pointer format 1.0.
-- The black-box tests are still in `github.com/openlawlibrary/docx-git-extension-python` (`tests/`). The Python code there is the earlier implementation: frozen, and its pointers are not read.
+- `github.com/openlawlibrary/docx-git-extension-python` is the earlier implementation in Python: frozen, and its pointers are not read. The tests here were ported from its `tests/`.
 
 This file is for whoever works on the code. What users need is in `docs/`; do not repeat it here.
 
@@ -16,6 +16,7 @@ This file is for whoever works on the code. What users need is in `docs/`; do no
 | What it does and why | `docs/explanation/` |
 | The pointer, line by line, and its version rules | `docs/reference/pointer-format.md` |
 | Commands, settings, environment variables, refs | `docs/reference/` |
+| What is tested, and how to write a test | `tests/README.md` |
 | Which source file does what | `README.md`, "Layout", and the header of each file in `src/` |
 
 `docs/` follows Diátaxis (diataxis.fr): tutorial, how-to, reference and explanation are kept apart.
@@ -26,9 +27,7 @@ Needs Rust 1.89 or newer, a C compiler and CMake.
 
 ```bash
 cargo build --release
-cargo test --release
-# for the suite: a build in which tests can inject failures
-cargo build --release --features fault-injection --target-dir target-test
+cargo suite            # every test; one file: cargo suite branches::
 ```
 
 Before every commit, both without a complaint:
@@ -40,18 +39,13 @@ cargo clippy --all-targets -- -D warnings  # code quality; also on Windows when 
 
 A warning that is wrong gets an `#[allow(...)]` on that one statement, with the reason.
 
-In the test repository, next to this one:
+The tests are described in `tests/README.md`. They run the finished program. Unit tests, for what git cannot reach, are in `src/<module>/tests.rs`, apart from the code so that coverage counts only the program.
 
-```bash
-python -m pytest tests -n auto --zippy ../zippy-git/target-test/release --zippy-install=""
-```
+- `cargo suite` builds with `--features fault-injection` into `target-test`, so that tests can make zippy fail on purpose. `git-zippy version` then says `(test build: fault injection)`. Never ship that one.
+- Run it a second time with `ZIPPY_TEST_AUTOCRLF=true`. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
+- Cover every change with a test, and see that test fail without the change.
 
-- Against a normal release build the suite skips the tests that inject failures.
-- Run it a second time with `--autocrlf true`. `--corpus <folder>` adds your own documents, which stay outside the repositories.
-- `git-zippy version` says `(test build: fault injection)` for the test build. Never ship that one.
-- Cover every change with a test.
-
-Last full results (2026-12-25, zlib-ng from Cargo): Linux 588 passed, 4 skipped, 2 expected failures; Windows 562 passed, 30 skipped, 2 expected failures; `cargo test` 18 on both.
+Last full results (2026-12-29): Linux 598 passed, with `core.autocrlf` false and true; Windows 569, with true (29 tests need Linux); unit tests 94 on both.
 
 ## 3. Rules that must hold
 
@@ -86,8 +80,7 @@ Waiting for the owner:
 
 | Topic | Recommendation |
 |---|---|
-| Tests: move them here? | Yes. One change then holds code, docs and tests, and CI needs one checkout. The suite only runs `git` and `git zippy`, so it does not depend on the Python code. |
-| CI | GitHub Actions on Linux and Windows: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and the suite; `cargo deny` for advisories and licences. Easiest after the tests move. |
+| CI | GitHub Actions on Linux and Windows: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo suite`; `cargo deny` for advisories and licences. |
 | Message when a hook cannot find `git-zippy` | Say which program is missing and how to remove the hook, as git-lfs does. Today the hook only fails. |
 
 To do, no decision needed:

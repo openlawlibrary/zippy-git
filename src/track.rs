@@ -412,3 +412,6 @@ pub fn with_zippy_filter(repo: &Path, listed: &[u8]) -> Result<Vec<std::ffi::OsS
     let zippy = fields.chunks(3).filter(|rec| rec.len() == 3 && rec[2] == b"zippy");
     Ok(zippy.map(|rec| crate::util::os_from_bytes(rec[0])).collect())
 }
+
+#[cfg(test)]
+mod tests;

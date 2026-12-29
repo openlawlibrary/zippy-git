@@ -1326,3 +1326,6 @@ pub fn record_new_trees(repo: &Repository) {
         crate::setup::warn_if_hooks_inactive(wd);
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -303,3 +303,6 @@ pub fn apply_layout(written: &[u8], w_regions: &[(usize, usize)], patch: &[u8]) 
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;

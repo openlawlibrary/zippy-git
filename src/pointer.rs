@@ -845,3 +845,6 @@ pub fn tree_of_pointer(data: &[u8]) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests;

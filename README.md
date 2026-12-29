@@ -14,7 +14,7 @@ Needs Rust 1.89 or newer, a C compiler and CMake. Everything else (libgit2, zlib
 git clone https://github.com/openlawlibrary/zippy-git
 cd zippy-git
 cargo build --release
-cargo test --release
+cargo suite
 ```
 
 Before a commit, format with `cargo fmt` and check with `cargo clippy --all-targets -- -D warnings`.
@@ -42,11 +42,7 @@ git commit -m "Add report"
 
 The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides, reference and explanation. Known limitations: [docs/explanation/limitations.md](docs/explanation/limitations.md).
 
-`cargo test` runs the unit tests. The black-box test suite is in the [`docx-git-extension-python`](https://github.com/openlawlibrary/docx-git-extension-python) repository, under `tests/`. It drives only `git` and `git zippy`:
-
-```bash
-python -m pytest tests -n auto --zippy <this folder>/target/release --zippy-install=""
-```
+`cargo suite` runs every test: the unit tests, and the suite in [`tests/`](tests/README.md), which drives the finished program through `git` and `git zippy` only. It needs git-lfs and takes about a minute on Linux.
 
 ## Layout
 
@@ -58,6 +54,7 @@ python -m pytest tests -n auto --zippy <this folder>/target/release --zippy-inst
 | `src/deduce.rs`, `src/breaks.rs`, `src/preflate.rs` | reproducing a compressor that no profile matches |
 | `src/container.rs` | parts container, hooks, `verify`, `sync`, `prune` |
 | `src/setup.rs`, `src/track.rs`, `src/main.rs` | set-up, `.gitattributes`, the command line |
+| `tests/` | the test suite and the saved documents it compares with |
 | `packaging/` | the downloads: build script, install scripts and their tests |
 
 ## License

@@ -1,0 +1,13 @@
+ZIPPY-POINTER git-zippy document; run 'git zippy install', then 'git zippy checkout'
+VERSION 1.0
+TREE 2bd62d49e0d2afde669d9a55998e469ac79081cd
+HASH 7ea54dea06a8fef272cbbd0b0bedf1e232230937444956c8bf35e6b65af64c49
+PROFILE zlib-6-8-15-0
+ARCHIVE layout=1
+DEFAULTS ver=20 flags=0 method=8 time=0 date=33 made=20 cdver=20 cdtime=0 cddate=33 iattr=0 eattr=0 dd=0 lextra= cextra= comment=
+ENTRY [Content_Types].xml
+ENTRY _rels/.rels
+ENTRY word/document.xml flags=1 opaque=1
+ENTRY word/_rels/document.xml.rels
+ENTRY word/styles.xml
+ENTRY docProps/core.xml

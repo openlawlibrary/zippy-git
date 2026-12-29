@@ -1,0 +1,13 @@
+ZIPPY-POINTER git-zippy document; run 'git zippy install', then 'git zippy checkout'
+VERSION 1.0
+TREE 8e04076ec6c1320e101719d2208d88f647694cba
+HASH 31b1aaf5999eb9a7bfd054eb86a13fc7327b58a5c2cb0efa827bd6cc36d76ea8
+PROFILE ng-6-8-15-0
+FALLBACK preflate-rs/0.7.6
+DEFAULTS ver=20 flags=0 method=8 time=0 date=33 made=20 cdver=20 cdtime=0 cddate=33 iattr=0 eattr=0 dd=0 lextra= cextra= comment=
+ENTRY [Content_Types].xml
+ENTRY _rels/.rels
+ENTRY word/document.xml preflate=AAAEDwACAgEBNwD/HwEEAAAEgAQEAwD/BF8BACAw1b/kbyT41s/HPosudT/25weC2/5NYg7V0Q0hxbK3qWFnRP50Ro/3XIq++12xwz3TulLdi9huGIlTwsmmMtpfr/RhK9WvqBoc8H+mf1iiFS/7gLfbWqfjKJ8TapLkEy+l6GmiI42WS5aYSrkK/K/MIZLhs3/GOCmIgx1i2ca3w+RXUpxet3wIawpfghO2blQrBp2NRaID0Ao0e+EF+ShnisGhD+FXriRQD80EkMu11dFpStB/VmQpxLg4C94khUyPYsNyXnoqAXzSuQh7nMnSQGdlvUcBuh3pijnxEY1z8jeYf5RIZ85iXAiojzcL8Gqu4DRw8ywXlZKzbSUzE6gkc2i0Hhm2schhT2S0+z4Ss16VmlngEq/kEl+xS0H+WPjVI9mNePHM+ec3KCrtBnfh/IdIU7+KxDqMJh0ok8gibj6Yav16UhFGusvLrkQQoo2Qmc4fRQl4ZJPoALDADA==
+ENTRY word/_rels/document.xml.rels
+ENTRY word/styles.xml preflate=AAAEDQAEIAElAP8DAQQAAAQdBAQDABsAIDD6KP6WjpALie1uQd3n7O8h2b/Ep5qlMNKI
+ENTRY docProps/core.xml

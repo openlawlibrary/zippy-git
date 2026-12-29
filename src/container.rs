@@ -1667,12 +1667,4 @@ pub fn verify(repo: &Repository, rev: &str) -> Result<i32> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn sha1_matches_known_digests() {
-        assert_eq!(super::sha1_hex(b""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
-        assert_eq!(super::sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
-        let long = vec![b'a'; 1000];
-        assert_eq!(super::sha1_hex(&long), "291e9a6c66994949b57ba5e650361e98fc36b1ba");
-    }
-}
+mod tests;

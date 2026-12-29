@@ -782,3 +782,6 @@ fn deduce_timed(
     }
     Ok(Deduced { model: None, tried, nearest: distinct.into_iter().take(RESIDUAL_CANDIDATES).map(|t| t.2).collect() })
 }
+
+#[cfg(test)]
+mod tests;
