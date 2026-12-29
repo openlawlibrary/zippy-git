@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use git2::{Oid, Repository};
 
 use crate::document::ziplayout;
+use crate::limits;
 use crate::storage::lfs;
-use crate::util::{self, Error, Result};
+use crate::util::{Error, Result};
 
 /// A git tree while it is put together in memory.
 enum Node<'doc> {
@@ -90,7 +91,7 @@ pub fn split_matches(repo: &Repository, tree: &git2::Tree, exts: &BTreeSet<Strin
     // The tree is named by a pointer in the index, so by whoever wrote the
     // commit: no parts tree clean writes is deeper or larger than this, and a
     // tree that is is not one to keep a pointer for.
-    let mut left = util::MAX_PARTS;
+    let mut left = limits::MAX_PARTS;
     let mut passed = HashSet::new();
     split_matches_at(repo, tree, exts, prefix, 0, &mut left, &mut passed)
 }
@@ -115,7 +116,7 @@ pub fn split_matches_at(
         let name = entry.name().ok_or_else(|| Error("tree entry name is not UTF-8".into()))?;
         let path = format!("{prefix}{name}");
         if entry.filemode() == 0o040_000 {
-            if depth >= util::MAX_NAME_DEPTH + 4 {
+            if depth >= limits::MAX_NAME_DEPTH + 4 {
                 return Ok(false);
             }
             let anywhere = path != ziplayout::RESERVED;

@@ -8,6 +8,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+use crate::text;
 use crate::{git, util};
 
 #[cfg(unix)]
@@ -132,7 +133,7 @@ pub fn write(wanted: Level, msg: &str) {
         Level::Error => "ERROR",
     };
     // One message, one line: text from a repository cannot start a line of its own.
-    let line = format!("{} {}: {}\n", timestamp(), name, util::quote(msg));
+    let line = format!("{} {}: {}\n", timestamp(), name, text::one_line(msg));
     let mut guard = util::lock(&SINK);
     let sink = guard.get_or_insert_with(|| Sink { command: "zippy".into(), files: Vec::new() });
     let cmd = sink.command.clone();

@@ -79,7 +79,7 @@ fn a_profile_writes_and_compares() {
     let data = b"some text, some more text, and some more ".repeat(9000);
     for spec in ["zlib-6-8-15-0", "ng-6-8-15-0+sync", "zlib-1-7-15-0+tune8.4.258.32+full"] {
         let profile = parse_spec(spec).unwrap();
-        let out = compress_entry(&data, &profile, BREAK_NONE, &[]).unwrap();
+        let out = compress_entry(&data, &profile, &Breaks::None).unwrap();
         assert_eq!(matching_prefix(&data, &out, &profile).unwrap(), out.len(), "{spec}");
         assert_eq!(matching_prefix(&data, &out[..40], &profile).unwrap(), 40, "{spec}");
         assert_eq!(matching_prefix(&data, b"\xff", &profile).unwrap(), 0, "{spec}");
@@ -92,10 +92,10 @@ fn a_profile_stops_when_it_is_told_to() {
     let data: Vec<u8> = (0..60_000_u32).flat_map(|i| (i.wrapping_mul(2_654_435_761) >> 20).to_le_bytes()).collect();
     for profile in table() {
         let flushes = if profile.flush == Flush::Full { &[100_000_u64, 200_000][..] } else { &[] };
-        let kind = if flushes.is_empty() { BREAK_NONE } else { BREAK_FULL };
+        let breaks = Breaks::full_flushes(flushes.to_vec());
         let pieces = |stop: usize| {
             let mut seen = 0;
-            let all = stream_entry(&data, profile, kind, flushes, &mut |_| {
+            let all = stream_entry(&data, profile, &breaks, &mut |_| {
                 seen += 1;
                 seen != stop
             });
@@ -110,9 +110,9 @@ fn a_profile_stops_when_it_is_told_to() {
 /// A pointer that asks a compressor for what it does not do.
 #[test]
 fn flushes_and_breaks_need_a_profile_that_has_them() {
-    let error = |spec: &str, kind| compress_entry(b"text", &parse_spec(spec).unwrap(), kind, &[2]).unwrap_err().0;
-    assert!(error("zlib-6-8-15-0", BREAK_FULL).contains("has no full flushes"));
-    assert!(error("ng-6-8-15-0", BREAK_BLOCK).contains("cannot replay block breaks"));
+    let error = |spec: &str, breaks| compress_entry(b"text", &parse_spec(spec).unwrap(), &breaks).unwrap_err().0;
+    assert!(error("zlib-6-8-15-0", Breaks::FullFlushes(vec![2])).contains("has no full flushes"));
+    assert!(error("ng-6-8-15-0", Breaks::BlockEnds(vec![2])).contains("cannot replay block breaks"));
 }
 
 #[test]

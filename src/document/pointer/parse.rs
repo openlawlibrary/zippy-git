@@ -6,13 +6,16 @@ use std::sync::LazyLock;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::{Engine as _, alphabet};
 
+use crate::compression::breaks::Breaks;
 use crate::compression::{deduce, profiles};
 use crate::document::pointer::{
-    BREAK_BLOCK, BREAK_FULL, Cd, Entry, FALLBACK_PROFILE, FIELD_KEYS, Lfh, OLDEST_MAJOR, ORIGINAL_PROFILE,
-    OTHER_FORMAT, POINTER_MAGIC, Pointer, Policy, VERSION, format_version, is_safe, perr, py_repr,
+    Cd, Entry, FALLBACK_PROFILE, FIELD_KEYS, Lfh, OLDEST_MAJOR, ORIGINAL_PROFILE, OTHER_FORMAT, POINTER_MAGIC, Pointer,
+    Policy, VERSION, format_version, is_safe, perr,
 };
+use crate::limits;
 use crate::num::{to_u16, to_u32};
-use crate::util::{self, Error, Result, decode_zip_name};
+use crate::text;
+use crate::util::{Error, Result};
 
 /// A number as the format writes it, digits without a leading zero. One too
 /// large for 64 bits becomes the largest: as a version it is simply "newer".
@@ -25,7 +28,7 @@ fn parse_uint_str(text: &str) -> Option<u64> {
 
 /// Major and minor version from the VERSION line.
 pub fn parse_version(text: &str) -> Result<(u64, u64)> {
-    let bad = || perr(format!("malformed pointer version {}", py_repr(text)));
+    let bad = || perr(format!("malformed pointer version {}", text::quoted(text)));
     let (major, minor) = text.split_once('.').ok_or_else(bad)?;
     Ok((parse_uint_str(major).ok_or_else(bad)?, parse_uint_str(minor).ok_or_else(bad)?))
 }
@@ -66,7 +69,7 @@ pub fn decode_name(text: &str) -> Result<Vec<u8>> {
         if byte == b'%' {
             let escaped = after.split_first_chunk().and_then(|(digits, next)| Some((hex_pair(*digits, b'A')?, next)));
             let Some((value, next)) = escaped else {
-                return Err(perr(format!("bad escape in entry name {}", py_repr(text))));
+                return Err(perr(format!("bad escape in entry name {}", text::quoted(text))));
             };
             out.push(value);
             rest = next;
@@ -74,7 +77,7 @@ pub fn decode_name(text: &str) -> Result<Vec<u8>> {
             out.push(byte);
             rest = after;
         } else {
-            return Err(perr(format!("unescaped character in entry name {}", py_repr(text))));
+            return Err(perr(format!("unescaped character in entry name {}", text::quoted(text))));
         }
     }
     if out.is_empty() {
@@ -90,7 +93,7 @@ pub const MAX_FIELD_BYTES: usize = 0xFFFF;
 
 /// The inverse of `encode_bytes`.
 pub fn decode_bytes(text: &str) -> Result<Vec<u8>> {
-    let bad = || perr(format!("bad byte string {}", py_repr(text)));
+    let bad = || perr(format!("bad byte string {}", text::quoted(text)));
     let too_long = || perr(format!("byte string longer than {MAX_FIELD_BYTES} bytes"));
     let mut out = Vec::new();
     let mut rest = text;
@@ -123,7 +126,7 @@ pub fn decode_bytes(text: &str) -> Result<Vec<u8>> {
 
 /// The inverse of `encode_gaps`: offsets, each larger than the one before.
 pub fn decode_gaps(text: &str) -> Result<Vec<u64>> {
-    let bad = || perr(format!("bad break list {}", py_repr(text)));
+    let bad = || perr(format!("bad break list {}", text::quoted(text)));
     let mut total = 0_u64;
     let mut out = Vec::new();
     for gap in text.split(',') {
@@ -139,7 +142,7 @@ pub fn decode_gaps(text: &str) -> Result<Vec<u64>> {
 /// A header value of 16 or 32 bits.
 fn parse_uint(text: &str, bits: u32) -> Result<u64> {
     let number = parse_uint_str(text).filter(|&value| value < (1_u64 << bits));
-    number.ok_or_else(|| perr(format!("bad {bits}-bit value {}", py_repr(text))))
+    number.ok_or_else(|| perr(format!("bad {bits}-bit value {}", text::quoted(text))))
 }
 
 /// Base64 that must have its padding, but whose unused last bits may be set.
@@ -165,7 +168,10 @@ fn valid_profile(text: &str) -> bool {
 /// The reason for a PROFILE or profile= that is not a description this build
 /// can run: a name (pointers from before 1.0 was final) or a newer build's.
 pub fn unknown_profile(text: &str) -> Error {
-    perr(format!("{OTHER_FORMAT}: its compression profile {} is not a description this build can read", py_repr(text)))
+    perr(format!(
+        "{OTHER_FORMAT}: its compression profile {} is not a description this build can read",
+        text::quoted(text)
+    ))
 }
 
 /// A tool and its version: `[a-z0-9][a-z0-9.+-]*/[0-9A-Za-z][0-9A-Za-z.+-]*`.
@@ -258,7 +264,7 @@ fn decode_field(vals: &mut Vals, key: &str, value: &str) -> Result<bool> {
 /// The entry these header fields and this way of rebuilding describe.
 fn entry_from_values(name_raw: Vec<u8>, vals: Vals, policy: Policy) -> Entry {
     Entry {
-        name: decode_zip_name(&name_raw, vals.flags),
+        name: text::decode_zip_name(&name_raw, vals.flags),
         is_dir: name_raw.ends_with(b"/"),
         name_raw,
         lfh: Lfh {
@@ -285,13 +291,13 @@ fn entry_from_values(name_raw: Vec<u8>, vals: Vals, policy: Policy) -> Entry {
 
 /// The error for an item that is not `key=value`, or whose key came before.
 fn bad_item(line: &str, n: usize, item: &str) -> Error {
-    perr(format!("line {n}: bad {line} item {}", py_repr(item)))
+    perr(format!("line {n}: bad {line} item {}", text::quoted(item)))
 }
 
 /// Refuses an entry whose fields contradict each other.
 fn check_policy(n: usize, policy: &Policy) -> Result<()> {
     let (pre, dfl, opaque) = (policy.preflate.is_some(), policy.deflate.is_some(), policy.opaque);
-    let ways = [pre, !policy.flush_offsets.is_empty(), dfl, opaque];
+    let ways = [pre, policy.breaks != Breaks::None, dfl, opaque];
     if ways.into_iter().filter(|&given| given).count() > 1 {
         return Err(perr(format!("line {n}: more than one of flush/breaks, preflate, deflate, opaque")));
     }
@@ -347,7 +353,7 @@ impl<'text> Parser<'text> {
             "ARCHIVE" => self.archive_line(n, rest),
             "DEFAULTS" => self.defaults_line(n, rest),
             "ENTRY" => self.entry_line(n, rest),
-            _ => self.unknown(&format!("line {}", py_repr(key))),
+            _ => self.unknown(&format!("line {}", text::quoted(key))),
         }
     }
 
@@ -374,11 +380,11 @@ impl<'text> Parser<'text> {
                 "comment" => comment = decode_bytes(value)?,
                 "layout" => {
                     if value != "1" {
-                        return Err(perr(format!("bad flag value {}", py_repr(value))));
+                        return Err(perr(format!("bad flag value {}", text::quoted(value))));
                     }
                     layout = true;
                 }
-                _ => self.unknown(&format!("ARCHIVE key {}", py_repr(key)))?,
+                _ => self.unknown(&format!("ARCHIVE key {}", text::quoted(key)))?,
             }
         }
         self.archive = Some((comment, layout));
@@ -397,7 +403,7 @@ impl<'text> Parser<'text> {
             if FIELD_KEYS.contains(&key) {
                 given.push((key, value));
             } else {
-                self.unknown(&format!("DEFAULTS key {}", py_repr(key)))?;
+                self.unknown(&format!("DEFAULTS key {}", text::quoted(key)))?;
             }
         }
         // in the order of FIELD_KEYS, whatever the line's: it decides which error comes first
@@ -424,8 +430,8 @@ impl<'text> Parser<'text> {
         let Some(defaults) = &self.defaults else {
             return Err(perr(format!("line {n}: ENTRY before DEFAULTS")));
         };
-        if self.entries.len() >= util::MAX_ENTRIES {
-            return Err(perr(format!("more than {} entries", util::MAX_ENTRIES)));
+        if self.entries.len() >= limits::MAX_ENTRIES {
+            return Err(perr(format!("more than {} entries", limits::MAX_ENTRIES)));
         }
         let mut items = rest.split(' ');
         let name = items.next().unwrap_or("");
@@ -442,10 +448,10 @@ impl<'text> Parser<'text> {
         check_policy(n, &policy)?;
         // every entry carries its own copy of these, defaults included
         self.field_bytes += vals.lextra.len() + vals.cextra.len() + vals.comment.len();
-        if self.field_bytes > util::MAX_POINTER_FIELD_BYTES {
+        if self.field_bytes > limits::MAX_POINTER_FIELD_BYTES {
             return Err(perr(format!(
                 "the entries' extra fields and comments add up to more than {} MiB",
-                util::MAX_POINTER_FIELD_BYTES >> 20
+                limits::MAX_POINTER_FIELD_BYTES >> 20
             )));
         }
         let name_raw = decode_name(name)?;
@@ -458,14 +464,15 @@ impl<'text> Parser<'text> {
 
     /// One item of an ENTRY line that says how to rebuild the data.
     fn policy_item(&self, n: usize, key: &str, value: &str, policy: &mut Policy) -> Result<()> {
-        let bad = |what: &str| Err(perr(format!("line {n}: bad {what} {}", py_repr(value))));
+        let bad = |what: &str| Err(perr(format!("line {n}: bad {what} {}", text::quoted(value))));
         match key {
             "flush" | "breaks" => {
-                if !policy.flush_offsets.is_empty() {
+                if policy.breaks != Breaks::None {
                     return Err(perr(format!("line {n}: both flush and breaks")));
                 }
-                policy.break_kind = if key == "flush" { BREAK_FULL } else { BREAK_BLOCK };
-                policy.flush_offsets = decode_gaps(value)?;
+                let offsets = decode_gaps(value)?;
+                policy.breaks =
+                    if key == "flush" { Breaks::full_flushes(offsets) } else { Breaks::block_ends(offsets) };
             }
             "preflate" => policy.preflate = Some(decode_b64(value)?),
             "profile" => {
@@ -507,7 +514,7 @@ impl<'text> Parser<'text> {
                 }
                 policy.opaque = true;
             }
-            _ => self.unknown(&format!("ENTRY key {}", py_repr(key)))?,
+            _ => self.unknown(&format!("ENTRY key {}", text::quoted(key)))?,
         }
         Ok(())
     }
@@ -519,10 +526,10 @@ impl<'text> Parser<'text> {
         let (tree, hash, profile) = (required("TREE")?, required("HASH")?, required("PROFILE")?);
         let fallback = value("FALLBACK");
         if !valid_tree(&tree) {
-            return Err(perr(format!("bad TREE {}", py_repr(&tree))));
+            return Err(perr(format!("bad TREE {}", text::quoted(&tree))));
         }
         if !valid_hash(&hash) {
-            return Err(perr(format!("bad HASH {}", py_repr(&hash))));
+            return Err(perr(format!("bad HASH {}", text::quoted(&hash))));
         }
         if profile == ORIGINAL_PROFILE {
             if !self.entries.is_empty() || self.defaults.is_some() || self.archive.is_some() || fallback.is_some() {
@@ -557,7 +564,7 @@ impl<'text> Parser<'text> {
         }
         match fallback {
             Some(tool) if !valid_fallback(tool) => {
-                Err(perr(format!("bad FALLBACK {} for PROFILE {}", py_repr(tool), py_repr(profile))))
+                Err(perr(format!("bad FALLBACK {} for PROFILE {}", text::quoted(tool), text::quoted(profile))))
             }
             None if self.entries.iter().any(|entry| entry.policy.preflate.is_some()) => {
                 Err(perr("preflate corrections without a FALLBACK line"))

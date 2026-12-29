@@ -4,10 +4,9 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ptr;
 
-use crate::compression::breaks;
+use crate::compression::breaks::{self, Breaks};
 use crate::compression::profiles::{self, Flush, Profile, Shape};
 use crate::document::clean::archive::Item;
-use crate::document::pointer::{BREAK_BLOCK, BREAK_FULL, BREAK_NONE};
 use crate::util::Result;
 use crate::{debug, info, warning};
 
@@ -57,32 +56,26 @@ fn deflated_streams<'items, 'doc>(items: &'items [Item<'doc>]) -> Vec<Stream<'it
         .collect()
 }
 
-/// The kind of the breaks a profile needs to reproduce an entry, and their offsets.
-type Fit = (u8, Vec<u64>);
-
 /// What `profile` needs to reproduce the entry, or None when it cannot.
 /// `allow_fit`: also search for block breaks, which costs many compressions.
-fn fit_entry(stream: &Stream, profile: &Profile, allow_fit: bool) -> Result<Option<Fit>> {
+fn fit_entry(stream: &Stream, profile: &Profile, allow_fit: bool) -> Result<Option<Breaks>> {
     let (raw, comp, flushes) = (stream.item.raw(), stream.item.comp, &stream.flushes);
     if profile.flush == Flush::Full {
-        let kind = if flushes.is_empty() { BREAK_NONE } else { BREAK_FULL };
-        if profiles::entry_matches(raw, comp, profile, kind, flushes)? {
-            return Ok(Some((kind, flushes.clone())));
-        }
-        return Ok(None);
+        let breaks = Breaks::full_flushes(flushes.clone());
+        return Ok(profiles::entry_matches(raw, comp, profile, &breaks)?.then_some(breaks));
     }
-    if profiles::entry_matches(raw, comp, profile, BREAK_NONE, &[])? {
-        return Ok(Some((BREAK_NONE, Vec::new())));
+    if profiles::entry_matches(raw, comp, profile, &Breaks::None)? {
+        return Ok(Some(Breaks::None));
     }
     if !(allow_fit && profiles::fittable(profile)) {
         return Ok(None);
     }
     Ok(breaks::fit_breaks(raw, comp, stream.item.usize_, profile.level, profile.memlevel, profile.strategy)?
-        .map(|offsets| (BREAK_BLOCK, offsets)))
+        .map(Breaks::block_ends))
 }
 
-/// Per entry number: the profile that reproduces it, as pointer text, with the kind and offsets of its breaks.
-pub type Assign = BTreeMap<usize, (&'static str, u8, Vec<u64>)>;
+/// Per entry number: the profile that reproduces it, as pointer text, with the breaks it needs.
+pub type Assign = BTreeMap<usize, (&'static str, Breaks)>;
 
 /// The profiles by how much of the entry each reproduces, most first; ties keep their order.
 fn ranked(profs: Vec<&'static Profile>, stream: &Stream) -> Result<Vec<&'static Profile>> {
@@ -132,8 +125,8 @@ fn one_profile_for_all(streams: &[Stream], largest: &Stream) -> Result<Option<(&
     'candidates: for profile in candidates {
         let mut assign = Assign::new();
         for stream in streams {
-            if let Some((kind, offsets)) = fit_entry(stream, profile, true)? {
-                assign.insert(stream.index, (profile.listed_spec, kind, offsets));
+            if let Some(breaks) = fit_entry(stream, profile, true)? {
+                assign.insert(stream.index, (profile.listed_spec, breaks));
             } else {
                 debug!("Profile {} rejected", profile.name);
                 continue 'candidates;
@@ -150,19 +143,19 @@ fn profile_per_entry(streams: &[Stream]) -> Result<(Option<&'static str>, Assign
     let mut used: Vec<&'static Profile> = Vec::new();
     let mut assign = Assign::new();
     for stream in streams {
-        let Some((profile, (kind, offsets))) = find_profile(stream, &used)? else {
+        let Some((profile, breaks)) = find_profile(stream, &used)? else {
             info!("No profile reproduces {}", stream.item.name);
             continue;
         };
         if !lists(&used, profile) {
             used.push(profile);
         }
-        assign.insert(stream.index, (profile.listed_spec, kind, offsets));
+        assign.insert(stream.index, (profile.listed_spec, breaks));
     }
     let counts: Vec<(&'static str, usize)> = used
         .iter()
         .map(|profile| {
-            let count = assign.values().filter(|(name, _, _)| *name == profile.listed_spec).count();
+            let count = assign.values().filter(|(name, _)| *name == profile.listed_spec).count();
             (profile.listed_spec, count)
         })
         .collect();
@@ -181,14 +174,14 @@ fn profile_per_entry(streams: &[Stream]) -> Result<(Option<&'static str>, Assign
 
 /// The profile for one entry: those `used` by earlier entries first, then the
 /// rest of the table, and only then the closest ones with block breaks.
-fn find_profile(stream: &Stream, used: &[&'static Profile]) -> Result<Option<(&'static Profile, Fit)>> {
+fn find_profile(stream: &Stream, used: &[&'static Profile]) -> Result<Option<(&'static Profile, Breaks)>> {
     let allowed: Vec<&'static Profile> =
         profiles::table().iter().filter(|profile| profiles::accepts(profile, stream.shape)).collect();
     let mut order: Vec<&'static Profile> = used.iter().copied().filter(|profile| lists(&allowed, profile)).collect();
     order.extend(allowed.iter().copied().filter(|profile| !lists(used, profile)));
     for profile in order {
-        if let Some(fit) = fit_entry(stream, profile, false)? {
-            return Ok(Some((profile, fit)));
+        if let Some(breaks) = fit_entry(stream, profile, false)? {
+            return Ok(Some((profile, breaks)));
         }
     }
     let mut fits: Vec<&'static Profile> =
@@ -200,8 +193,8 @@ fn find_profile(stream: &Stream, used: &[&'static Profile]) -> Result<Option<(&'
         }
     }
     for profile in fits.into_iter().take(FIT_ATTEMPTS) {
-        if let Some(fit) = fit_entry(stream, profile, true)? {
-            return Ok(Some((profile, fit)));
+        if let Some(breaks) = fit_entry(stream, profile, true)? {
+            return Ok(Some((profile, breaks)));
         }
     }
     Ok(None)

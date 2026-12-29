@@ -1,7 +1,7 @@
 use std::{env, fs, process};
 
 use super::*;
-use crate::util;
+use crate::limits;
 
 /// How large a document is decides only when it is rebuilt: a tree that is too
 /// deep, or lists too much, is not walked to its end.
@@ -28,7 +28,7 @@ fn a_parts_tree_is_measured_within_limits() {
     };
     assert_eq!((few(0), few(2), few(3)), (0, 5, 1015));
     let mut deep = sub;
-    for _ in 0..util::MAX_NAME_DEPTH + 10 {
+    for _ in 0..limits::MAX_NAME_DEPTH + 10 {
         deep = tree(&[("d", deep, 0o040_000)]);
     }
     assert_eq!(size(deep, 1 << 20), 0);

@@ -6,8 +6,34 @@ use std::iter;
 
 use crate::compression::profiles::{STREAM_CHUNK, Sink};
 use crate::compression::zlib::{BlockInflater, Deflater, Engine, Z_BLOCK, Z_FINISH, scan_boundaries};
+use crate::limits;
 use crate::num::{to_u64, to_usize};
-use crate::util::{self, Error, Result};
+use crate::util::{Error, Result};
+
+/// Where a compressor was interrupted, as offsets in the plain bytes. The
+/// lists are never empty: without an offset it is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Breaks {
+    /// Nowhere: the part was compressed in one go.
+    #[default]
+    None,
+    /// A full flush at each offset, as Word makes them.
+    FullFlushes(Vec<u64>),
+    /// A block was cut early at each offset.
+    BlockEnds(Vec<u64>),
+}
+
+impl Breaks {
+    /// Full flushes at `offsets`, if there are any.
+    pub fn full_flushes(offsets: Vec<u64>) -> Self {
+        if offsets.is_empty() { Breaks::None } else { Breaks::FullFlushes(offsets) }
+    }
+
+    /// Blocks cut early at `offsets`, if there are any.
+    pub fn block_ends(offsets: Vec<u64>) -> Self {
+        if offsets.is_empty() { Breaks::None } else { Breaks::BlockEnds(offsets) }
+    }
+}
 
 /// Distinct interior block boundaries, in order of appearance.
 pub fn block_ends(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
@@ -94,7 +120,7 @@ pub fn fit_breaks(
     memlevel: i32,
     strategy: i32,
 ) -> Result<Option<Vec<u64>>> {
-    fit_within(data, target, usize_, (level, memlevel, strategy), util::fit_budget(data.len()))
+    fit_within(data, target, usize_, (level, memlevel, strategy), limits::fit_budget(data.len()))
 }
 
 /// `work`: the bytes all rounds together may compress. A round can compress
@@ -113,7 +139,7 @@ fn fit_within(
 ) -> Result<Option<Vec<u64>>> {
     let Ok(want) = block_ends(target, usize_) else { return Ok(None) };
     // one round per block end: a stream cut into very many blocks is left to the later tiers
-    if want.len() > util::MAX_FIT_POINTS {
+    if want.len() > limits::MAX_FIT_POINTS {
         return Ok(None);
     }
     let n = data.len();

@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use crate::git;
 use crate::num::to_u64;
 use crate::storage::{container, lfs};
+use crate::text;
 use crate::util::{self, Error, Result};
 
 /// What a line of .gitattributes needs for zippy.
@@ -408,7 +409,7 @@ pub fn report(paths: &[String]) -> Vec<String> {
         "{} file(s) here still hold pointer text instead of the document (a rebuild failed, or checked out before zippy was installed):",
         paths.len()
     )];
-    lines.extend(paths.iter().take(limit).map(|path| format!("    {}", util::quote(path))));
+    lines.extend(paths.iter().take(limit).map(|path| format!("    {}", text::one_line(path))));
     if paths.len() > limit {
         lines.push(format!("    ... and {} more", paths.len() - limit));
     }

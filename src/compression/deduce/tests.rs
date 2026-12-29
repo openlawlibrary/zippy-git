@@ -2,8 +2,8 @@ use std::{iter, slice};
 
 use super::*;
 use crate::compression::patch;
+use crate::limits;
 use crate::num::to_u64;
-use crate::util;
 
 /// Text with some repetition, so that every setting compresses it differently.
 fn sample(n: usize) -> Vec<u8> {
@@ -159,7 +159,7 @@ fn a_fit_has_limits() {
     let params = model("zlib-6-8-15-0", "").params;
     assert!(fit(&data, b"\xff\xff\xff", &params).unwrap().is_none(), "no deflate stream");
     // one flush per byte: more points than a fit follows
-    let events = vec!["1S"; util::MAX_FIT_POINTS + 1].join(",");
+    let events = vec!["1S"; limits::MAX_FIT_POINTS + 1].join(",");
     let cut = compress(&data, &model("zlib-6-8-15-0", &events)).unwrap();
     assert!(fit(&data, &cut, &params).unwrap().is_none());
     // many points in a large part: the budget of compressed bytes ends it

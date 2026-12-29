@@ -9,7 +9,7 @@ use crate::document::pointer;
 use crate::git;
 use crate::integration::{setup, track};
 use crate::storage::container;
-use crate::util;
+use crate::text;
 
 /// `git zippy env`: what is installed and how this repository is set up.
 pub fn env() -> i32 {
@@ -62,7 +62,7 @@ fn attributes(repo: &Path) {
             println!(
                 "attributes  {pattern}: missing {} - fix with: git zippy track {}",
                 bad.join(" "),
-                util::sh_quote(pattern)
+                text::command_word(pattern)
             );
         }
     }

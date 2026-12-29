@@ -7,8 +7,10 @@ use std::mem;
 
 use crate::compression::patch::{self, apply_patch, diff_patch, read_varint, varint};
 use crate::document::pointer::Entry;
+use crate::limits;
 use crate::num::{to_u16, to_u32, to_u64, to_usize};
-use crate::util::{self, Error, Result, rstrip};
+use crate::text;
+use crate::util::{Error, Result};
 
 /// The four bytes before each entry's data: a local file header.
 pub const SIG_LFH: u32 = 0x0403_4B50;
@@ -39,7 +41,7 @@ pub const ORIGINAL: &str = ".zippy/original";
 /// Where a part goes that cannot go under its own name: its number, with the
 /// name's extension when that is short and plain.
 pub fn part_path(n: usize, name: &str) -> String {
-    let leaf = rstrip(name, "/").rsplit('/').next().unwrap_or("");
+    let leaf = text::rstrip(name, "/").rsplit('/').next().unwrap_or("");
     let ext = if leaf.contains('.') { leaf.rsplit('.').next().unwrap_or("") } else { "" };
     let ok = !ext.is_empty() && ext.len() <= 8 && ext.bytes().all(|byte| byte.is_ascii_alphanumeric());
     if ok { format!("{PART_DIR}/{n}.{}", ext.to_ascii_lowercase()) } else { format!("{PART_DIR}/{n}") }
@@ -183,7 +185,7 @@ fn hfs_ignored(ch: char) -> bool {
 fn git_name(component: &str) -> bool {
     let text: String = component.chars().filter(|&ch| !hfs_ignored(ch)).collect();
     let lower = text.to_lowercase();
-    let base = rstrip(&lower, " .");
+    let base = text::rstrip(&lower, " .");
     // .git, .gitmodules, .gitattributes, .gitignore ... and the 8.3 names
     // NTFS gives them (git~1, gitmod~1, gi7eba~1, gitatt~1, gi7d29~1 ...):
     // a server that checks received objects rejects trees that hold them.
@@ -206,8 +208,8 @@ pub fn safe_name(name: &str) -> bool {
     if name.is_empty() || name.starts_with('/') || name.contains('\\') || name.contains(':') || name.contains('\0') {
         return false;
     }
-    let trimmed = rstrip(name, "/");
-    if trimmed.bytes().filter(|&byte| byte == b'/').count() >= util::MAX_NAME_DEPTH {
+    let trimmed = text::rstrip(name, "/");
+    if trimmed.bytes().filter(|&byte| byte == b'/').count() >= limits::MAX_NAME_DEPTH {
         return false;
     }
     let parts: Vec<&str> = trimmed.split('/').collect();

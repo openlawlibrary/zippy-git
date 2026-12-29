@@ -7,7 +7,8 @@ use super::repo_dir;
 use crate::git;
 use crate::integration::track;
 use crate::storage::container;
-use crate::util::{self, Result};
+use crate::text;
+use crate::util::Result;
 
 /// The exit code of a command on the container; its error goes where the
 /// container's other messages go.
@@ -30,7 +31,7 @@ fn worktree_pointers() -> bool {
     let Some(repo) = repo_dir() else { return false };
     let found = track::pointer_files(&repo, &[], None).unwrap_or_default();
     for path in &found {
-        println!("POINTER TEXT  {}", util::quote(path));
+        println!("POINTER TEXT  {}", text::one_line(path));
     }
     if !found.is_empty() {
         println!(

@@ -2,8 +2,8 @@ use std::iter;
 
 use super::*;
 use crate::compression::profiles;
+use crate::limits::MAX_FIT_POINTS;
 use crate::num::{to_u64, to_usize};
-use crate::util::MAX_FIT_POINTS;
 
 fn sample(n: usize) -> Vec<u8> {
     let mut x = 7_u32;
@@ -46,7 +46,7 @@ fn another_compressors_breaks_are_not_forced() {
     for (theirs, ours) in [(9, 1), (1, 9)] {
         let mut target = Vec::new();
         let profile = profiles::parse_spec(&format!("zlib-6-{theirs}-15-0")).unwrap();
-        target.extend(profiles::compress_entry(&data, &profile, 0, &[]).unwrap());
+        target.extend(profiles::compress_entry(&data, &profile, &Breaks::None).unwrap());
         assert_eq!(fit_breaks(&data, &target, n, 6, ours, 0).unwrap(), None);
     }
     assert_eq!(fit_breaks(&data, b"\xff\xff", n, 6, 8, 0).unwrap(), None, "no deflate stream");

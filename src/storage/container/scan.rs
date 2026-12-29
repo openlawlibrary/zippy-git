@@ -8,6 +8,7 @@ use git2::{Commit, ObjectType, Oid, Repository, Tree};
 use crate::compression::profiles;
 use crate::document::pointer::{self, tree_of_pointer};
 use crate::storage::container::trees::is_oid;
+use crate::text;
 use crate::util::{Error, Result};
 
 /// What a blob is to zippy.
@@ -40,7 +41,7 @@ pub fn blob_kind<F: FnOnce() -> bool>(repo: &Repository, id: Oid, maybe_big: F) 
     }
     match tree_of_pointer(obj.data()) {
         Some(tree_id) if is_oid(&tree_id) => BlobKind::Pointer(tree_id.to_ascii_lowercase()),
-        Some(tree_id) => BlobKind::Unreadable(format!("bad TREE {}", pointer::py_repr(&tree_id))),
+        Some(tree_id) => BlobKind::Unreadable(format!("bad TREE {}", text::quoted(&tree_id))),
         None => BlobKind::Unreadable("no TREE line".into()),
     }
 }

@@ -7,6 +7,7 @@ use std::sync::atomic;
 use crate::document::{clean, pointer, smudge};
 use crate::integration::setup;
 use crate::storage::container;
+use crate::text;
 use crate::{git, log, util};
 
 /// Standard input up to its end, or up to an error.
@@ -34,14 +35,14 @@ pub fn clean(file: Option<&str>) -> i32 {
     let data = match read_stdin_whole() {
         Ok(bytes) => bytes,
         Err(err) => {
-            eprintln!("[zippy] {}: the document could not be read from git: {err}", util::quote(path));
+            eprintln!("[zippy] {}: the document could not be read from git: {err}", text::one_line(path));
             return 1;
         }
     };
     let repo = match git::discover() {
         Ok(repo) => repo,
         Err(err) => {
-            eprintln!("git-zippy clean: failed to clean {}: {err}", util::quote(path));
+            eprintln!("git-zippy clean: failed to clean {}: {err}", text::one_line(path));
             return 1;
         }
     };
@@ -62,7 +63,7 @@ pub fn clean(file: Option<&str>) -> i32 {
         }
         Err(clean::CleanError::Failed(err)) => {
             crate::error!("Unhandled exception: {err}");
-            eprintln!("git-zippy clean: failed to clean {}: {err}", util::quote(path));
+            eprintln!("git-zippy clean: failed to clean {}: {err}", text::one_line(path));
             1
         }
     }

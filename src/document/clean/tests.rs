@@ -4,8 +4,8 @@ use super::archive::{Item, SIG_EOCD64, SIG_EOCD64_LOC, U16_MAX, U32_MAX, locate,
 use super::tree::split_matches_at;
 use super::*;
 use crate::document::ziplayout::{SIG_CFH, SIG_EOCD, SIG_LFH};
+use crate::limits;
 use crate::num::{to_u64, to_usize};
-use crate::util;
 use std::collections::HashSet;
 
 /// One field of a zip record.
@@ -110,7 +110,7 @@ fn a_damaged_directory_is_an_error() {
 fn a_document_has_a_most_of_entries() {
     let mut z = Vec::new();
     let mut directory = Vec::new();
-    for _ in 0..=util::MAX_ENTRIES {
+    for _ in 0..=limits::MAX_ENTRIES {
         let (one, start) = one_entry(4, to_u64(z.len()), b"");
         z.extend(&one[..to_usize(start)]);
         directory.extend(&one[to_usize(start)..]);
@@ -150,7 +150,7 @@ fn a_tree_too_deep_or_too_large_is_not_kept() {
         split_matches_at(&repo, &tree, &BTreeSet::new(), "", 0, left, &mut HashSet::default()).unwrap()
     };
     assert!(kept(id, &mut 1) && !kept(id, &mut 0));
-    for _ in 0..util::MAX_NAME_DEPTH + 5 {
+    for _ in 0..limits::MAX_NAME_DEPTH + 5 {
         let mut builder = repo.treebuilder(None).unwrap();
         builder.insert("d", id, 0o040_000).unwrap();
         id = builder.write().unwrap();

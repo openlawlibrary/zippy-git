@@ -6,8 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::compression::zlib;
 use crate::document::pointer::{self, Entry, Policy};
 use crate::document::ziplayout::{self, METHOD_DEFLATE, METHOD_STORE, SIG_CFH, SIG_DD, SIG_EOCD, SIG_LFH};
+use crate::limits;
 use crate::num::{to_u64, to_usize};
-use crate::util::{self, Error, Result, decode_zip_name, read_u16, read_u32, read_u64};
+use crate::text;
+use crate::util::{Error, Result, read_u16, read_u32, read_u64};
 
 /// The flag of an encrypted entry in its header.
 const GPF_ENCRYPTED: u16 = 0x0001;
@@ -241,23 +243,23 @@ pub fn read_entries(buf: &[u8], cd_off: u64, cd_size: u64, base: u64) -> Result<
     let directory_end = cd_off.saturating_add(cd_size);
     while to_u64(pos) < directory_end {
         let line = directory_line(buf, pos)?;
-        if items.len() >= util::MAX_ENTRIES {
-            return Err(Error(format!("it has more than {} entries", util::MAX_ENTRIES)));
+        if items.len() >= limits::MAX_ENTRIES {
+            return Err(Error(format!("it has more than {} entries", limits::MAX_ENTRIES)));
         }
         pos = line.next;
         let lfh_off = line.lfh_off.saturating_add(base);
         let (lfh, data_off, lcsize) = local_header(buf, lfh_off)?;
         let comp_len = if lcsize == 0 || lcsize == U32_MAX { line.csize } else { lcsize };
-        let name = decode_zip_name(line.name_raw, lfh.flags);
+        let name = text::decode_zip_name(line.name_raw, lfh.flags);
         let is_dir = line.name_raw.ends_with(b"/");
         let data_end = data_off.saturating_add(comp_len);
         if data_end > to_u64(buf.len()) {
-            return Err(Error(format!("entry {} runs past the end of the file", pointer::py_repr(&name))));
+            return Err(Error(format!("entry {} runs past the end of the file", text::quoted(&name))));
         }
         let before = spans.range(..=lfh_off).next_back().is_some_and(|(_, &end)| end > lfh_off);
         let after = spans.range(lfh_off..).next().is_some_and(|(&start, _)| start < data_end);
         if before || after {
-            return Err(Error(format!("entry {} shares bytes with another entry", pointer::py_repr(&name))));
+            return Err(Error(format!("entry {} shares bytes with another entry", text::quoted(&name))));
         }
         spans.insert(lfh_off, data_end);
         let use_dd = lfh.flags & GPF_DATA_DESCRIPTOR != 0;
@@ -296,7 +298,7 @@ pub fn read_entries(buf: &[u8], cd_off: u64, cd_size: u64, base: u64) -> Result<
 pub fn unpack(items: &mut [Item]) {
     // What is left of the document's budget of unpacked bytes: the sizes in
     // a zip's headers are the author's claim, and a few KB can unpack to GBs.
-    let mut left = util::max_unpacked();
+    let mut left = limits::max_unpacked();
     for it in items.iter_mut() {
         let unpacked = unpack_one(it, left);
         it.opaque = None;
@@ -329,8 +331,8 @@ fn unpack_one<'doc>(it: &Item<'doc>, left: u64) -> Option<Result<Cow<'doc, [u8]>
     let over = || {
         Error(format!(
             "it would unpack past the limit of {} MiB per document ({})",
-            util::max_unpacked() >> 20,
-            util::MAX_UNPACKED_ENV
+            limits::max_unpacked() >> 20,
+            limits::MAX_UNPACKED_ENV
         ))
     };
     if it.method != METHOD_STORE && !it.comp.is_empty() && it.usize_ > left {
@@ -357,7 +359,7 @@ pub fn assign_paths(items: &mut [Item<'_>]) -> Vec<(String, usize)> {
         if !ziplayout::safe_name(&it.name) {
             continue;
         }
-        let mut bits: Vec<&str> = util::rstrip(&it.name, "/").split('/').collect();
+        let mut bits: Vec<&str> = text::rstrip(&it.name, "/").split('/').collect();
         if !it.is_dir {
             bits.pop();
         }

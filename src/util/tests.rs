@@ -3,57 +3,6 @@ use std::{io, panic, str};
 use super::*;
 
 #[test]
-fn a_suggested_command_is_safe_in_the_shell_it_is_pasted_into() {
-    // POSIX shells
-    assert_eq!(sh_quote_for("a b.docx", false), "'a b.docx'");
-    assert_eq!(sh_quote_for("it's.docx", false), "'it'\\''s.docx'");
-    // cmd.exe and PowerShell: single quotes mean nothing to cmd, and both act on these
-    assert_eq!(sh_quote_for("My Report.docx", true), "\"My Report.docx\"");
-    assert_eq!(sh_quote_for("dir\\My Report.docx", true), "\"dir\\My Report.docx\"");
-    for name in [
-        "a'&calc&'.docx",
-        "a\" & calc & \".docx",
-        "$(calc).docx",
-        "%COMSPEC%.docx",
-        "a`b.docx",
-        "a;b.docx",
-        "a|b.docx",
-        "a^b.docx",
-        "(a).docx",
-        "a!b.docx",
-        "",
-    ] {
-        assert_eq!(sh_quote_for(name, true), "<path>", "{name}");
-    }
-    assert_eq!(sh_quote_for("plain-name_1.docx", true), "plain-name_1.docx");
-    assert_eq!(sh_quote_for("*.docx", true), "\"*.docx\"");
-}
-
-#[test]
-fn fits_of_a_document_cost_a_multiple_of_its_size() {
-    // 65,534 entries of 100 bytes, three fits each: under 7 GiB, not terabytes
-    assert!(fit_budget(100) * 0xFFFE * 3 < 7 << 30);
-    assert_eq!(fit_budget(0), 0);
-    assert_eq!(fit_budget(1 << 20), (64 << 20) + (1 << 20));
-}
-
-#[test]
-fn control_characters_are_made_visible() {
-    assert_eq!(visible("a\x1b[2Jb\nc", true), "a\\x1b[2Jb\nc");
-    assert_eq!(quote("a\nb\rc\u{9b}d"), "a\\nb\\rc\\x9bd");
-    assert_eq!(quote("plain name.docx"), "plain name.docx");
-}
-
-#[test]
-fn shell_words() {
-    assert_eq!(sh_quote_for("a.docx", false), "a.docx");
-    assert_eq!(sh_quote_for("My Report.docx", false), "'My Report.docx'");
-    assert_eq!(sh_quote_for("x$(id);.docx", false), "'x$(id);.docx'");
-    assert_eq!(sh_quote_for("it's.docx", false), "'it'\\''s.docx'");
-    assert_eq!(sh_quote_for("-rf", false), "'-rf'");
-}
-
-#[test]
 fn hexadecimal() {
     assert_eq!(hex(b"\x00\xaf"), "00af");
 }
@@ -79,16 +28,4 @@ fn errors_of_other_libraries_keep_their_message() {
     assert_eq!(Error::from(bad).0, bad.to_string());
     assert_eq!(Error::from(io::Error::other("disk")).0, "disk");
     assert_eq!(Error::from(git2::Error::from_str("git")).0, "git");
-}
-
-#[test]
-fn characters_that_reorder_text_are_made_visible() {
-    assert_eq!(quote("a\u{202e}xcod.exe"), "a\\u{202e}xcod.exe");
-}
-
-#[test]
-fn work_in_parallel_comes_back_in_order() {
-    for threads in [1, 3, 50] {
-        assert_eq!(parallel_n(20, threads, |i| i * i), (0..20).map(|i| i * i).collect::<Vec<_>>());
-    }
 }

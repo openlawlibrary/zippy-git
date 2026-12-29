@@ -8,9 +8,8 @@
 use std::iter;
 use std::sync::OnceLock;
 
-use crate::compression::breaks;
+use crate::compression::breaks::{self, Breaks};
 use crate::compression::zlib::{Deflater, Engine, Z_FINISH, Z_FULL_FLUSH, Z_SYNC_FLUSH};
-use crate::document::pointer::{BREAK_BLOCK, BREAK_FULL, BREAK_NONE};
 use crate::json::{self, Json};
 use crate::num::{to_u64, to_usize};
 use crate::util::{self, Error, Result, common_prefix};
@@ -245,7 +244,7 @@ pub fn table() -> &'static [Profile] {
 /// How a stream ends that was flushed (`Z_SYNC_FLUSH`) right before `Z_FINISH`.
 pub const SYNC_TAIL: &[u8] = b"\x00\x00\xff\xff\x03\x00";
 
-/// Profiles the break fitter may pair with `BREAK_BLOCK`: plain zlib only.
+/// Profiles the break fitter may pair with `Breaks::BlockEnds`: plain zlib only.
 pub fn fittable(profile: &Profile) -> bool {
     profile.engine == Engine::Zlib && profile.flush == Flush::None && profile.tune.is_none() && profile.wbits == 15
 }
@@ -349,35 +348,35 @@ fn stream_full_flushes(data: &[u8], profile: &Profile, flush_offsets: &[u64], mu
     emit.flush(&mut co, Z_FINISH)
 }
 
-/// Raw deflate for one entry under `profile`, replaying the block breaks or
-/// full flushes at `brks`. False when the sink stopped it.
-pub fn stream_entry(data: &[u8], profile: &Profile, break_kind: u8, brks: &[u64], sink: Sink) -> Result<bool> {
+/// Raw deflate for one entry under `profile`, replaying `breaks`. False when
+/// the sink stopped it.
+pub fn stream_entry(data: &[u8], profile: &Profile, breaks: &Breaks, sink: Sink) -> Result<bool> {
     if profile.flush == Flush::Full {
-        return stream_full_flushes(data, profile, if break_kind == BREAK_FULL { brks } else { &[] }, sink);
+        return stream_full_flushes(data, profile, if let Breaks::FullFlushes(at) = breaks { at } else { &[] }, sink);
     }
-    if break_kind == BREAK_FULL && !brks.is_empty() {
+    if matches!(breaks, Breaks::FullFlushes(_)) {
         return Err(Error(format!("profile {} has no full flushes to replay", describe(profile))));
     }
     if fittable(profile) {
         return breaks::stream_with_breaks(
             data,
-            if break_kind == BREAK_BLOCK { brks } else { &[] },
+            if let Breaks::BlockEnds(at) = breaks { at } else { &[] },
             profile.level,
             profile.memlevel,
             profile.strategy,
             sink,
         );
     }
-    if !brks.is_empty() && break_kind != BREAK_NONE {
+    if *breaks != Breaks::None {
         return Err(Error(format!("profile {} cannot replay block breaks", describe(profile))));
     }
     plain(data, profile, sink)
 }
 
 /// `stream_entry` into memory.
-pub fn compress_entry(data: &[u8], profile: &Profile, break_kind: u8, brks: &[u64]) -> Result<Vec<u8>> {
+pub fn compress_entry(data: &[u8], profile: &Profile, breaks: &Breaks) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len() / 3 + 64);
-    stream_entry(data, profile, break_kind, brks, &mut |bytes| {
+    stream_entry(data, profile, breaks, &mut |bytes| {
         out.extend_from_slice(bytes);
         true
     })?;
@@ -420,16 +419,16 @@ impl<'target> Compare<'target> {
 }
 
 /// True when `profile` reproduces `target` exactly (stops at the first differing block).
-pub fn entry_matches(data: &[u8], target: &[u8], profile: &Profile, break_kind: u8, brks: &[u64]) -> Result<bool> {
+pub fn entry_matches(data: &[u8], target: &[u8], profile: &Profile, breaks: &Breaks) -> Result<bool> {
     let mut cmp = Compare::new(target);
-    stream_entry(data, profile, break_kind, brks, &mut |bytes| cmp.feed(bytes))?;
+    stream_entry(data, profile, breaks, &mut |bytes| cmp.feed(bytes))?;
     Ok(cmp.matches())
 }
 
 /// How many leading bytes of `target` the profile reproduces (no breaks).
 pub fn matching_prefix(data: &[u8], target: &[u8], profile: &Profile) -> Result<usize> {
     let mut cmp = Compare::new(target);
-    stream_entry(data, profile, BREAK_NONE, &[], &mut |bytes| cmp.feed(bytes))?;
+    stream_entry(data, profile, &Breaks::None, &mut |bytes| cmp.feed(bytes))?;
     Ok(cmp.prefix)
 }
 

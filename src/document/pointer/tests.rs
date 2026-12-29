@@ -1,7 +1,7 @@
 use super::parse::decode_name;
 use super::write::encode_name;
 use super::*;
-use crate::util::{MAX_ENTRIES, MAX_POINTER_FIELD_BYTES};
+use crate::limits::{MAX_ENTRIES, MAX_POINTER_FIELD_BYTES};
 
 const DEFAULTS: &str = "DEFAULTS ver=20 flags=0 method=8 time=0 date=33 made=20 cdver=20 cdtime=0 cddate=33 iattr=0 eattr=0 dd=0 lextra= cextra= comment=";
 const PROFILE: &str = "zlib-6-8-15-0";
@@ -187,14 +187,10 @@ fn a_newer_minor_version_is_read() {
 }
 
 #[test]
-fn names_and_messages() {
+fn names_are_escaped() {
     assert_eq!(encode_name(b"a b%\xff").unwrap(), "a%20b%25%FF");
     assert_eq!(decode_name("a%20b%25%FF").unwrap(), b"a b%\xff");
     assert!(encode_name(b"").unwrap_err().0.contains("empty name"));
-    assert_eq!(
-        (py_repr("it's"), py_repr("a\\b"), py_repr("'\"")),
-        ("\"it's\"".into(), "'a\\\\b'".into(), "'\\'\"'".into())
-    );
 }
 
 #[test]

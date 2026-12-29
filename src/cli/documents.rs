@@ -9,7 +9,8 @@ use super::needed_repo_dir;
 use crate::document::clean;
 use crate::git;
 use crate::integration::track;
-use crate::util::{self, Error, Result};
+use crate::text;
+use crate::util::{Error, Result};
 
 /// `git zippy checkout`: rebuild documents that still hold pointer text.
 pub fn checkout(paths: &[String]) -> Result<i32> {
@@ -69,7 +70,7 @@ pub fn convert(paths: &[String]) -> Result<i32> {
     let mut n = 0;
     for (path, oid) in &after {
         if before.get(path).is_some_and(|old| old != oid) {
-            println!("converted  {}", util::quote(path));
+            println!("converted  {}", text::one_line(path));
             n += 1;
         }
     }

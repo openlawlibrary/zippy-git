@@ -9,6 +9,6 @@ fn a_path_is_one_word_for_sh() {
         ("/home/o'neil/git-zippy", "'/home/o'\"'\"'neil/git-zippy'"),
         ("", "''"),
     ] {
-        assert_eq!(sh_quote(path), word);
+        assert_eq!(script_word(path), word);
     }
 }

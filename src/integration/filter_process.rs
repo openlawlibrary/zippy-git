@@ -16,8 +16,11 @@ use git2::Repository;
 
 use crate::document::{clean, pointer, smudge};
 use crate::integration::setup;
+use crate::limits;
 use crate::num::{to_i64, to_u64, to_usize};
 use crate::storage::container;
+use crate::text;
+use crate::threads;
 use crate::util::{self, Error, Result, env_int};
 use crate::{git, log};
 
@@ -280,7 +283,7 @@ struct Worker {
 impl Worker {
     /// Rebuild documents until the pool is dropped.
     fn run(self) {
-        util::set_serial();
+        threads::set_serial();
         let opened = Repository::open(&self.repo_path).map_err(|err| err.message().to_owned());
         loop {
             let job = util::lock(&self.queue).recv();
@@ -299,7 +302,7 @@ impl Worker {
 
 /// The bytes of all parts in `tree`, or some number of at least `limit`.
 fn parts_size(repo: &Repository, odb: &git2::Odb, tree: &git2::Tree, limit: u64) -> Result<u64> {
-    let mut left = util::MAX_PARTS;
+    let mut left = limits::MAX_PARTS;
     parts_size_at(repo, odb, tree, limit, 0, &mut left, &mut HashMap::new())
 }
 
@@ -317,7 +320,7 @@ fn parts_size_at(
 ) -> Result<u64> {
     // no parts tree is this deep or has this many entries; the rebuild itself
     // decides what to do with one that is
-    if depth > util::MAX_NAME_DEPTH + 4 {
+    if depth > limits::MAX_NAME_DEPTH + 4 {
         return Ok(0);
     }
     let mut total = 0_u64;
@@ -333,7 +336,7 @@ fn parts_size_at(
             let want = limit.saturating_sub(total);
             let size = parts_size_at(repo, odb, &repo.find_tree(entry.id())?, want, depth + 1, left, known)?;
             // whole only when neither limit cut the walk short
-            if size < want && (*left > 0 || before == 0) && depth < util::MAX_NAME_DEPTH + 4 {
+            if size < want && (*left > 0 || before == 0) && depth < limits::MAX_NAME_DEPTH + 4 {
                 known.insert(entry.id(), size);
             }
             total = total.saturating_add(size);
@@ -441,7 +444,7 @@ impl<R: Read, W: Write> Filter<R, W> {
                     self.smudge(&path, data, request.get("can-delay").is_some_and(|value| value == "1"))?;
                 }
                 _ => {
-                    crate::error!("unknown command {}", pointer::py_repr(&command));
+                    crate::error!("unknown command {}", text::quoted(&command));
                     self.status("error")?;
                 }
             }
@@ -463,7 +466,7 @@ impl<R: Read, W: Write> Filter<R, W> {
                     clean::CleanError::Failed(cause) => cause.0,
                 };
                 crate::error!("{path}: {msg}");
-                eprintln!("[zippy] failed to clean {}: {msg}", util::quote(path));
+                eprintln!("[zippy] failed to clean {}: {msg}", text::one_line(path));
                 self.status("error")
             }
         }

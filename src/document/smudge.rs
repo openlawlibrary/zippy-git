@@ -9,14 +9,18 @@ use std::{iter, str};
 
 use git2::{Oid, Repository};
 
+use crate::compression::breaks::Breaks;
 use crate::compression::profiles::{self, Profile};
 use crate::compression::zlib::crc32_of;
 use crate::compression::{deduce, patch, preflate};
 use crate::document::pointer::{self, Entry, Pointer};
 use crate::document::ziplayout::{self, METHOD_DEFLATE, METHOD_STORE};
 use crate::document::{cache, reuse};
+use crate::limits;
 use crate::num::to_u64;
 use crate::storage::{container, lfs};
+use crate::text;
+use crate::threads;
 use crate::util::{self, Error, Result, sha256_hex};
 use crate::{debug, info};
 
@@ -147,10 +151,10 @@ fn entry_part<'parts>(
                 return Err(Error(format!("{}: nothing says how it was compressed", ent.name)));
             }
             Prof::Named(named) => {
-                let compress = || profiles::compress_entry(raw, &named, pol.break_kind, &pol.flush_offsets);
+                let compress = || profiles::compress_entry(raw, &named, &pol.breaks);
                 let blob = parts.files.get(&ziplayout::entry_path(n, ent)).and_then(|part| part.blob);
                 match blob {
-                    Some(id) if pol.break_kind == pointer::BREAK_NONE && pol.flush_offsets.is_empty() => {
+                    Some(id) if pol.breaks == Breaks::None => {
                         let stream = reuse::stream(id, &named, compress)?;
                         Cow::Owned(Arc::try_unwrap(stream).unwrap_or_else(|shared| shared.to_vec()))
                     }
@@ -176,7 +180,7 @@ pub fn build_docx_bytes(
     let mut seen = HashSet::new();
     for (n, entry) in entries.iter().enumerate() {
         if !entry.is_dir && !entry.policy.opaque && !seen.insert(ziplayout::entry_path(n, entry)) {
-            return Err(Error(format!("two entries are named {}", pointer::py_repr(&entry.name))));
+            return Err(Error(format!("two entries are named {}", text::quoted(&entry.name))));
         }
     }
     let rebuilt = preflate_streams(parts, entries)?;
@@ -195,9 +199,9 @@ pub fn build_docx_bytes(
         })
         .collect();
     let total: usize = order.iter().map(|&(_, _, size)| size).sum();
-    let threads = if total >= PARALLEL_MIN { util::threads() } else { 1 };
+    let threads = if total >= PARALLEL_MIN { threads::threads() } else { 1 };
     order.sort_by_key(|&(_, _, size)| Reverse(size));
-    let done = util::parallel_n(order.len(), threads, |index| {
+    let done = threads::parallel_n(order.len(), threads, |index| {
         let (n, entry, _) = order[index];
         entry_part(parts, n, entry, profile, &rebuilt)
     });
@@ -241,7 +245,7 @@ fn wanted_parts(ptr: &Pointer) -> HashSet<String> {
 /// resolved in one batch. Nothing else in the tree is opened: the tree is
 /// whatever the pointer's author chose.
 pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &HashSet<String>) -> Result<Parts> {
-    if wanted.iter().any(|w| w.bytes().filter(|&byte| byte == b'/').count() > util::MAX_NAME_DEPTH + 4) {
+    if wanted.iter().any(|w| w.bytes().filter(|&byte| byte == b'/').count() > limits::MAX_NAME_DEPTH + 4) {
         return Err(Error("an entry name has more folder levels than a parts tree can".into()));
     }
     // every folder above a wanted path
@@ -252,7 +256,7 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &HashSet<String>
         .collect();
     // every folder the entries name is entered once; a tree that lists one
     // name many times does not get more visits than that
-    let budget = Budget { files: util::MAX_PARTS, trees: folders.len(), bytes: util::max_parts_bytes() };
+    let budget = Budget { files: limits::MAX_PARTS, trees: folders.len(), bytes: limits::max_parts_bytes() };
     let mut reader = PartReader {
         repo,
         odb: repo.odb()?,
@@ -284,8 +288,8 @@ struct Budget {
 fn too_big() -> Error {
     Error(format!(
         "its parts tree holds more than {} files or {} MiB, the most a document can need",
-        util::MAX_PARTS,
-        util::max_parts_bytes() >> 20
+        limits::MAX_PARTS,
+        limits::max_parts_bytes() >> 20
     ))
 }
 
@@ -404,7 +408,7 @@ impl PartReader<'_> {
 /// Called with the bytes a document may still use, before it reads more.
 /// Nothing else is locked at that moment, so the wait always ends.
 fn wait_if_large(left: u64, large: &mut Option<MutexGuard<'static, ()>>) {
-    if large.is_none() && util::max_parts_bytes().saturating_sub(left) > LARGE_DOCUMENT {
+    if large.is_none() && limits::max_parts_bytes().saturating_sub(left) > LARGE_DOCUMENT {
         *large = Some(util::lock(&ONE_LARGE));
     }
 }
@@ -473,7 +477,7 @@ pub fn smudge_bytes(opened: Option<&Repository>, path: &str, data: &[u8]) -> Res
         info!("Not a zippy pointer ({} bytes); passing through unchanged", data.len());
         return Ok(data.to_vec());
     }
-    let shown = &*util::quote(path);
+    let shown = &*text::one_line(path);
     let ptr = str::from_utf8(data).map_err(Error::from).and_then(pointer::parse).map_err(|err| {
         crate::error!("Unreadable pointer for {shown}: {err}");
         Error(format!("{shown}: {err}"))
@@ -523,7 +527,7 @@ pub fn failure_report(failures: &[(String, String)]) -> String {
         if reason.chars().count() > 200 {
             reason = reason.chars().take(197).chain("...".chars()).collect();
         }
-        lines.push(format!("[zippy]     {}: {}", util::quote(path), util::quote(&reason)));
+        lines.push(format!("[zippy]     {}: {}", text::one_line(path), text::one_line(&reason)));
     }
     if failures.iter().any(|(_, message)| message.contains(pointer::OTHER_FORMAT)) {
         lines.push(format!("[zippy]   {}", pointer::OTHER_FORMAT_HINT));

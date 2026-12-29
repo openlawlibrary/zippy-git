@@ -19,8 +19,8 @@ pub const HOOK_NAMES: [&str; 2] = ["post-commit", "pre-push"];
 /// Hooks that earlier versions installed; removed when found.
 pub const RETIRED_HOOKS: [&str; 2] = ["post-rewrite", "pre-auto-gc"];
 
-/// `text` as one word for the shell.
-pub fn sh_quote(text: &str) -> String {
+/// `text` as one word of a hook, which is a script for sh.
+pub fn script_word(text: &str) -> String {
     if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"@%+=:,./-_".contains(&byte)) {
         return text.to_owned();
     }
@@ -56,7 +56,7 @@ pub fn shell_path(path: &Path) -> PathBuf {
 pub fn hook_command(name: &str) -> String {
     // git hands pre-push the remote's name and address
     let args = if name == "pre-push" { " \"$@\"" } else { "" };
-    format!("{} hook {name}{args}", sh_quote(&exe().to_string_lossy()))
+    format!("{} hook {name}{args}", script_word(&exe().to_string_lossy()))
 }
 
 /// The whole hook script `name`: git zippy's part, then git-lfs's own hook if it is there.

@@ -16,8 +16,10 @@ use crate::compression::profiles::{self, Flush};
 use crate::compression::zlib::{
     BlockInflater, Deflater, Engine, Z_BLOCK, Z_FINISH, Z_FULL_FLUSH, Z_PARTIAL_FLUSH, Z_SYNC_FLUSH, scan_boundaries,
 };
+use crate::limits;
 use crate::log::{self, Level};
 use crate::num::{to_i64, to_u64, to_usize};
+use crate::threads;
 use crate::util::{self, Error, Result, common_prefix};
 
 /// Input piece size when compressing: the same as for profiles.
@@ -350,7 +352,7 @@ fn spend(work: &mut u64, bytes: usize) -> bool {
 
 /// The events that make `base`'s parameters reproduce `target`, or None.
 pub fn fit(data: &[u8], target: &[u8], base: &Params) -> Result<Option<Model>> {
-    fit_within(data, target, base, util::fit_budget(data.len()))
+    fit_within(data, target, base, limits::fit_budget(data.len()))
 }
 
 /// `work`: the bytes all rounds and lookaheads together may compress.
@@ -359,7 +361,7 @@ fn fit_within(data: &[u8], target: &[u8], base: &Params, work: u64) -> Result<Op
         return Ok(None);
     };
     // one round per flush point, each with a lookahead: bounded work, or the residual tier
-    if want.len() + empties.len() > util::MAX_FIT_POINTS {
+    if want.len() + empties.len() > limits::MAX_FIT_POINTS {
         return Ok(None);
     }
     let mut fit = Fit {
@@ -826,7 +828,7 @@ fn deduce_timed(data: &[u8], target: &[u8], hints: &[Model], marks: &mut Marks) 
         rank: grid.iter().enumerate().map(|(i, params)| (*params, to_i64(i))).collect(),
         scored: HashMap::new(),
         tried: 0,
-        threads: util::threads(),
+        threads: threads::threads(),
     };
     let (model, nearest) = search.steps(&grid, hints, marks)?;
     Ok(Deduced { model, tried: search.tried, nearest })
@@ -932,7 +934,7 @@ impl Search<'_> {
         let todo: Vec<Params> =
             list.iter().copied().filter(|params| !self.scored.contains_key(params) && seen.insert(*params)).collect();
         let stop = AtomicUsize::new(usize::MAX);
-        let outs = util::parallel_n(todo.len(), self.threads, |index| {
+        let outs = threads::parallel_n(todo.len(), self.threads, |index| {
             if index > stop.load(atomic::Ordering::Relaxed) {
                 return None;
             }
@@ -992,7 +994,7 @@ impl Search<'_> {
             rest = later;
             let models: Vec<Model> =
                 batch.iter().map(|entry| Model { params: entry.bare, events: entry.guess.clone() }).collect();
-            let digests = util::parallel_n(models.len(), self.threads, |index| {
+            let digests = threads::parallel_n(models.len(), self.threads, |index| {
                 compress(self.data, &models[index]).map(|bytes| util::sha256(&bytes))
             });
             for ((entry, model), digest) in batch.iter().zip(models).zip(digests) {
@@ -1013,7 +1015,7 @@ impl Search<'_> {
             .take_while(|candidate| candidate.0 != 0)
             .map(|candidate| candidate.1.params)
             .collect();
-        let results = util::parallel_n(fits.len(), self.threads, |index| fit(self.data, self.target, &fits[index]));
+        let results = threads::parallel_n(fits.len(), self.threads, |index| fit(self.data, self.target, &fits[index]));
         for result in results {
             self.tried += 1;
             if let Some(fitted) = result? {

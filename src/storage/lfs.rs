@@ -10,8 +10,8 @@ use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 use std::{env, fs, str, thread};
 
-use crate::compression::preflate;
 use crate::num::to_u64;
+use crate::threads;
 use crate::util::{self, Error, Result, sha256_hex};
 use crate::{debug, info, warning};
 
@@ -355,7 +355,7 @@ pub fn resolve_all(repo: &git2::Repository, wanted: &[(String, u64)]) -> Result<
         // one object that cannot be had fails the document: the rest are
         // not asked for (a pointer can name a hundred thousand)
         let failed = AtomicBool::new(false);
-        let results = preflate::parallel_n(missing.len(), FETCH_WORKERS, |i| {
+        let results = threads::parallel_n(missing.len(), FETCH_WORKERS, |i| {
             if failed.load(atomic::Ordering::Relaxed) {
                 return Err(util::Error("not fetched: another LFS object of this document failed".into()));
             }

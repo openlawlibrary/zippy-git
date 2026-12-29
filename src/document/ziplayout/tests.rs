@@ -1,5 +1,5 @@
 use super::*;
-use crate::util;
+use crate::limits;
 
 /// Two entries of 4 bytes, "head" before each and "tail" after them.
 const WRITTEN: &[u8] = b"headAAAAheadBBBBtail";
@@ -95,8 +95,8 @@ fn names_git_checks_are_not_part_paths() {
 
 #[test]
 fn deep_names_are_not_part_paths() {
-    let ok = vec!["a"; util::MAX_NAME_DEPTH].join("/");
-    let deep = vec!["a"; util::MAX_NAME_DEPTH + 1].join("/");
+    let ok = vec!["a"; limits::MAX_NAME_DEPTH].join("/");
+    let deep = vec!["a"; limits::MAX_NAME_DEPTH + 1].join("/");
     assert!(safe_name(&ok));
     assert!(!safe_name(&deep));
     assert!(!safe_name(&"a/".repeat(30_000)));

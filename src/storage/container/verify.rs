@@ -12,6 +12,7 @@ use crate::storage::container::scan::{Found, pointers_at, zippy_filtered};
 use crate::storage::container::sync::remote_tips;
 use crate::storage::container::tracking::tracking_ref;
 use crate::storage::container::trees::{commit_at, contains, exists, is_tree, tree_at, tree_of};
+use crate::text;
 use crate::util::{self, Result};
 
 /// What verify says below its list when parts are missing on a remote.
@@ -72,10 +73,10 @@ pub fn verify(repo: &Repository, rev: &str) -> Result<i32> {
         pointers: found
             .pointers
             .into_iter()
-            .map(|(path, tree_id)| (util::quote(&path).into_owned(), tree_id))
+            .map(|(path, tree_id)| (text::one_line(&path).into_owned(), tree_id))
             .collect(),
-        unreadable: found.unreadable.into_iter().map(|(path, why)| (util::quote(&path).into_owned(), why)).collect(),
-        plain: found.plain.iter().map(|path| util::quote(path).into_owned()).collect(),
+        unreadable: found.unreadable.into_iter().map(|(path, why)| (text::one_line(&path).into_owned(), why)).collect(),
+        plain: found.plain.iter().map(|path| text::one_line(path).into_owned()).collect(),
     };
     for (path, why) in &shown.unreadable {
         util::best_effort(writeln!(out, "UNREADABLE POINTER  {path}  {why}"));

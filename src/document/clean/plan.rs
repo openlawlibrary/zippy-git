@@ -3,15 +3,17 @@
 use std::borrow::{Cow, ToOwned};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::compression::breaks::Breaks;
 use crate::compression::deduce::Model;
 use crate::compression::preflate;
 use crate::compression::zlib::crc32_of;
 use crate::document::clean::archive::{Item, assign_paths, locate, read_entries, unpack};
 use crate::document::clean::profile::{Assign, choose_profile};
 use crate::document::clean::tiers::{Residual, deduce_models, preflate_corrections, residuals};
-use crate::document::pointer::{self, BREAK_FULL, BREAK_NONE, Entry, Policy};
+use crate::document::pointer::{self, Entry, Policy};
 use crate::document::ziplayout;
 use crate::num::to_u64;
+use crate::text;
 use crate::util::{self, Error, Result};
 use crate::{debug, info};
 
@@ -115,7 +117,7 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
     let dirs: Vec<String> = items
         .iter()
         .filter(|it| it.is_dir && ziplayout::safe_name(&it.name))
-        .map(|it| util::rstrip(&it.name, "/").to_owned())
+        .map(|it| text::rstrip(&it.name, "/").to_owned())
         .collect();
     let lay = layout(buf, &items, comment)?;
 
@@ -175,9 +177,14 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
 pub fn pointer_entries(plan: &PointerPlan) -> Vec<Entry> {
     let mut out = Vec::with_capacity(plan.items.len());
     for (i, it) in plan.items.iter().enumerate() {
-        let (name, kind, offs) = match plan.assign.get(&i) {
-            Some((n, byte, offsets)) => (Some(*n), *byte, offsets.clone()),
-            None => (None, BREAK_NONE, Vec::new()),
+        let (name, breaks) = match plan.assign.get(&i) {
+            Some((profile, breaks)) => (Some(*profile), breaks.clone()),
+            None => (None, Breaks::None),
+        };
+        let (kind, offsets) = match &breaks {
+            Breaks::None => ("none", "-".to_owned()),
+            Breaks::FullFlushes(at) => ("full", format!("{at:?}")),
+            Breaks::BlockEnds(at) => ("block", format!("{at:?}")),
         };
         let mut entry = it.entry.clone();
         // an entry with a residual has the model the residual starts from
@@ -185,8 +192,7 @@ pub fn pointer_entries(plan: &PointerPlan) -> Vec<Entry> {
         entry.policy = Policy {
             use_data_descriptor: entry.policy.use_data_descriptor,
             dd_has_signature: entry.policy.dd_has_signature,
-            break_kind: if offs.is_empty() { BREAK_NONE } else { kind },
-            flush_offsets: offs.clone(),
+            breaks,
             preflate: plan.corrections.get(&i).cloned(),
             profile: name.filter(|n| *n != plan.profile).map(ToOwned::to_owned),
             deflate: model.map(Model::params_text),
@@ -196,19 +202,13 @@ pub fn pointer_entries(plan: &PointerPlan) -> Vec<Entry> {
             opaque: it.opaque.is_some(),
         };
         debug!(
-            "entry {}: method={} dir={} comp={} uncomp={} profile={} breaks={}:{}",
-            pointer::py_repr(&it.name),
+            "entry {}: method={} dir={} comp={} uncomp={} profile={} breaks={kind}:{offsets}",
+            text::quoted(&it.name),
             it.method,
             if it.is_dir { "True" } else { "False" },
             it.comp.len(),
             it.usize_,
-            name.unwrap_or("-"),
-            match kind {
-                BREAK_NONE => "none",
-                BREAK_FULL => "full",
-                _ => "block",
-            },
-            if offs.is_empty() { "-".to_owned() } else { format!("{offs:?}") }
+            name.unwrap_or("-")
         );
         out.push(entry);
     }

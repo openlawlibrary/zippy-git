@@ -13,6 +13,7 @@ use crate::storage::container::scan::pointers_in_commit;
 use crate::storage::container::tracking::{fold_tracking, tracking_tips};
 use crate::storage::container::trees::{commit_at, contains, is_tree, leaves, tree_at};
 use crate::storage::container::{REF, log};
+use crate::text;
 use crate::util::{self, Error, Result};
 
 /// The parts trees of commits that are on `remote`'s branches (as this
@@ -72,12 +73,12 @@ pub fn lacking_on_remote(repo: &Repository, remote: &str, track: &str) -> Result
                         .then(|| branch.name().ok().flatten().map(str::to_owned))?
                 })
             });
-            let refname = util::sh_quote(remote);
+            let refname = text::command_word(remote);
             let steps = match local_branch {
                 Some(holder) => format!(
                     "    1. git push {refname} {}      (a branch that holds the commit; this sends its parts)\n    \
                      2. git zippy sync {refname}      (checks again; this note is gone when it worked)",
-                    util::sh_quote(&holder)
+                    text::command_word(&holder)
                 ),
                 None => format!(
                     "    1. git branch zippy-repair {tip}      (no local branch holds the commit: make one)\n    \
@@ -91,7 +92,7 @@ pub fn lacking_on_remote(repo: &Repository, remote: &str, track: &str) -> Result
                  Why: this clone has not seen that commit on a branch of {place}, and a remote's own listing is not taken as proof.\n  \
                  To repair it:\n{steps}\n  \
                  Pushing {name} itself again does nothing: git skips a ref that is up to date.",
-                name = util::quote(name),
+                name = text::one_line(name),
                 place = safe_remote(remote),
             ));
         }

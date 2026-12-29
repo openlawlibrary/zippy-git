@@ -21,6 +21,7 @@ use crate::document::clean::tree::{split_matches, write_tree};
 use crate::document::{cache, pointer, smudge, ziplayout};
 use crate::integration::setup;
 use crate::storage::{container, lfs};
+use crate::text;
 use crate::util::{self, Error, Result, sha256_hex};
 use crate::{info, warning};
 
@@ -41,8 +42,8 @@ pub fn store_document(
             warning!("{display}: stored whole: {reason}");
             eprintln!(
                 "[zippy] {}: stored whole, not unpacked for rebuilding, because {}",
-                util::quote(display),
-                util::quote(&reason)
+                text::one_line(display),
+                text::one_line(&reason)
             );
             parts.push((ziplayout::ORIGINAL.to_owned(), Cow::Borrowed(buf)));
             let tree = write_tree(repo, parts, &dirs, lfs_exts)?;
@@ -264,8 +265,8 @@ fn store_whole(
     crate::error!("{display}: stored whole: {why}");
     eprintln!(
         "[zippy] {}: stored whole, because {}. Please report this document's producer.",
-        util::quote(display),
-        util::quote(why)
+        text::one_line(display),
+        text::one_line(why)
     );
     let text = pointer::write(&tree.to_string(), doc_hash, pointer::ORIGINAL_PROFILE, &[], None, b"", false)?;
     let ptr = pointer::parse(&text)?;
@@ -309,8 +310,8 @@ pub fn clean_bytes(repo: &Repository, path: &str, docx: &[u8]) -> result::Result
             "{path} contains pointer text, not a document, and it is not the pointer stored for this path.\n\
              Restore the files that still hold their own pointers with:\n      git zippy checkout\n\
              or this one alone: rm -f -- {quoted} && git checkout -- {quoted}",
-            path = util::quote(path),
-            quoted = util::sh_quote(path)
+            path = text::one_line(path),
+            quoted = text::command_word(path)
         )));
     }
     if is_plain_in_index(repo, &rel_path, docx) {

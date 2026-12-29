@@ -8,7 +8,8 @@ mod write;
 pub use parse::{parse, unknown_profile};
 pub use write::write;
 
-use crate::util::{self, Error};
+use crate::compression::breaks::Breaks;
+use crate::util::Error;
 
 /// The first word of every pointer: how one is told from a document.
 pub const POINTER_MAGIC: &str = "ZIPPY-POINTER";
@@ -35,15 +36,6 @@ pub const FALLBACK_PROFILE: &str = "fallback";
 
 /// Stands on the PROFILE line when the document is stored whole, not unpacked.
 pub const ORIGINAL_PROFILE: &str = "original";
-
-/// `Policy::break_kind`: the part was compressed in one go.
-pub const BREAK_NONE: u8 = 0;
-
-/// `Policy::break_kind`: the offsets are full flushes, as Word makes them.
-pub const BREAK_FULL: u8 = 1;
-
-/// `Policy::break_kind`: the offsets are places where a block was cut early.
-pub const BREAK_BLOCK: u8 = 2;
 
 /// What an entry's local header says: the one in front of its data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,10 +83,8 @@ pub struct Policy {
     pub use_data_descriptor: bool,
     /// That descriptor begins with its signature, which zip leaves optional.
     pub dd_has_signature: bool,
-    /// Offsets in the plain bytes where the compressor was interrupted.
-    pub flush_offsets: Vec<u64>,
-    /// What happened at those offsets: one of the `BREAK_` numbers.
-    pub break_kind: u8,
+    /// Where the compressor was interrupted.
+    pub breaks: Breaks,
     /// Corrections from which preflate-rs rebuilds the stream.
     pub preflate: Option<Vec<u8>>,
     /// The part's own profile, when it is not the PROFILE line's.
@@ -163,16 +153,6 @@ pub fn perr<S: Into<String>>(msg: S) -> Error {
 /// A version as the VERSION line has it.
 pub fn format_version(version: (u64, u64)) -> String {
     format!("{}.{}", version.0, version.1)
-}
-
-/// Text from a pointer in quotes, for a message: always one line.
-pub fn py_repr(text: &str) -> String {
-    let shown = util::quote(text);
-    if shown.contains('\'') && !shown.contains('"') {
-        format!("\"{shown}\"")
-    } else {
-        format!("'{}'", shown.replace('\\', "\\\\").replace('\'', "\\'"))
-    }
 }
 
 /// Whether the byte stands for itself in an entry name; others are escaped.

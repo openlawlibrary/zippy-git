@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::{env, io, result, thread};
 
 use crate::compression::zlib;
+use crate::memory;
 use crate::num::{to_u64, to_usize};
+use crate::threads;
 use crate::util::{self, Error, Result};
 
 /// The release of preflate-rs that Cargo.toml pins.
@@ -48,13 +50,10 @@ fn recreate_one(plain: &[u8], corrections: &[u8]) -> result::Result<Vec<u8>, Str
         .map_err(|err| format!("preflate could not recreate the stream: {err:?}"))
 }
 
-/// Runs job(0..n) on up to `available_parallelism` threads, results in order.
-pub use crate::util::{parallel, parallel_n};
-
 /// Corrections for each raw deflate stream: Ok(corrections) or Err(reason).
 #[expect(clippy::indexing_slicing, reason = "`parallel` counts up to the length it is given")]
 pub fn split(streams: &[&[u8]]) -> Vec<result::Result<Vec<u8>, String>> {
-    parallel(streams.len(), |i| split_one(streams[i]))
+    threads::parallel(streams.len(), |i| split_one(streams[i]))
 }
 
 /// Corrections up to this size are applied in this process. They are the
@@ -93,7 +92,7 @@ pub fn helper_main(cap: usize) -> i32 {
     let split =
         input.split_first_chunk::<8>().and_then(|(n, rest)| rest.split_at_checked(to_usize(u64::from_le_bytes(*n))));
     let Some((plain, corrections)) = split else { return 2 };
-    util::cap_allocations(cap.saturating_add(input.capacity()));
+    memory::cap_allocations(cap.saturating_add(input.capacity()));
     match util::guard(|| recreate_one(plain, corrections).map_err(util::Error)) {
         Ok(out) => {
             let mut so = io::stdout().lock();
@@ -150,7 +149,7 @@ fn recreate_capped(plain: &[u8], corrections: &[u8]) -> result::Result<Vec<u8>, 
 /// The original deflate stream for each (plain part, corrections) pair.
 #[expect(clippy::indexing_slicing, reason = "`parallel` counts up to the length it is given")]
 pub fn recreate(pairs: &[(&[u8], &[u8])]) -> Result<Vec<Vec<u8>>> {
-    parallel(pairs.len(), |i| {
+    threads::parallel(pairs.len(), |i| {
         // ZIPPY_DEBUG_FAIL=preflate-helper: the suite sends every rebuild through the helper
         let always = cfg!(feature = "fault-injection")
             && env::var("ZIPPY_DEBUG_FAIL").is_ok_and(|value| value == "preflate-helper");

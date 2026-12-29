@@ -14,6 +14,7 @@ use crate::storage::container::scan::{scan_commit, zippy_filtered};
 use crate::storage::container::tracking::fold_tracking;
 use crate::storage::container::trees::{commit_at, exists, is_tree};
 use crate::storage::container::{LOCAL, REF, STAGED, log};
+use crate::text;
 use crate::util::{self, Error, Result};
 
 /// Hold the parts trees these commits name in refs/zippy/local, and tell the
@@ -25,7 +26,7 @@ fn keep_commits(repo: &Repository, commits: &[Commit], message: &str) -> Result<
         for (path, why) in bad.into_iter().filter(|(path, _)| zippy_filtered(repo, path)) {
             log(&format!(
                 "{}: the committed pointer names no usable parts tree ({why}); nobody can check it out. Re-add the document and amend the commit",
-                util::quote(&path)
+                text::one_line(&path)
             ));
         }
         found.extend(ok);
@@ -37,8 +38,8 @@ fn keep_commits(repo: &Repository, commits: &[Commit], message: &str) -> Result<
         if !exists(repo, tree_id) {
             log(&format!(
                 "{}: parts tree {tree_id} is missing; the document was not cleaned in this repository. Re-add it with: git add --renormalize -- {}",
-                util::quote(path),
-                util::sh_quote(path)
+                text::one_line(path),
+                text::command_word(path)
             ));
         }
     }
@@ -88,7 +89,7 @@ fn pushed_refs(lines: &[String]) -> Result<Vec<PushedRef<'_>>> {
         let &[local, local_oid, remote, remote_oid] = fields.as_slice() else {
             return Err(Error(format!(
                 "not pushing: git zippy cannot read this line of the push: {}",
-                util::quote(line)
+                text::one_line(line)
             )));
         };
         refs.push(PushedRef { local, local_oid, remote, remote_oid });
@@ -185,7 +186,7 @@ fn trees_to_publish(repo: &Repository, commits: &[Oid]) -> Result<Vec<String>> {
         unreadable.extend(
             bad.into_iter()
                 .filter(|(path, _)| zippy_filtered(repo, path))
-                .map(|(path, why)| format!("{} ({why}, commit {:.12})", util::quote(&path), id.to_string())),
+                .map(|(path, why)| format!("{} ({why}, commit {:.12})", text::one_line(&path), id.to_string())),
         );
         for (path, tree) in ok {
             if seen.insert(tree.clone()) {
@@ -207,7 +208,7 @@ fn trees_to_publish(repo: &Repository, commits: &[Oid]) -> Result<Vec<String>> {
             missing
                 .iter()
                 .take(10)
-                .map(|(tree_id, path)| format!("{} ({tree_id:.12})", util::quote(path)))
+                .map(|(tree_id, path)| format!("{} ({tree_id:.12})", text::one_line(path)))
                 .collect::<Vec<_>>()
                 .join(", ")
         )));

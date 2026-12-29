@@ -6,9 +6,9 @@ use std::fmt::Write as _;
 use base64::Engine as _;
 use base64::engine::general_purpose;
 
+use crate::compression::breaks::Breaks;
 use crate::document::pointer::{
-    BREAK_FULL, Entry, FIELD_KEYS, ORIGINAL_PROFILE, POINTER_MAGIC, POINTER_NOTICE, VERSION, format_version, is_safe,
-    perr,
+    Entry, FIELD_KEYS, ORIGINAL_PROFILE, POINTER_MAGIC, POINTER_NOTICE, VERSION, format_version, is_safe, perr,
 };
 use crate::util::{Result, best_effort};
 
@@ -133,9 +133,10 @@ fn entry_line(entry: &Entry, row: &[String; 15], defaults: &[&str; 15]) -> Resul
     if let Some(own) = &pol.profile {
         parts.push(format!("profile={own}"));
     }
-    if !pol.flush_offsets.is_empty() {
-        let key = if pol.break_kind == BREAK_FULL { "flush" } else { "breaks" };
-        parts.push(format!("{key}={}", encode_gaps(&pol.flush_offsets)));
+    match &pol.breaks {
+        Breaks::None => {}
+        Breaks::FullFlushes(offsets) => parts.push(format!("flush={}", encode_gaps(offsets))),
+        Breaks::BlockEnds(offsets) => parts.push(format!("breaks={}", encode_gaps(offsets))),
     }
     if let Some(pre) = &pol.preflate {
         parts.push(format!("preflate={}", encode_b64(pre)));

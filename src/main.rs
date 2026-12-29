@@ -39,32 +39,32 @@
 #![allow(clippy::single_call_fn, reason = "Long functions are split into named steps")]
 #![allow(clippy::std_instead_of_alloc, clippy::std_instead_of_core, reason = "The program needs std anyway")]
 
-// Everything the program prints goes through util::emit, which makes control
+// Everything the program prints goes through text::emit, which makes control
 // characters visible: names and text from a repository (file names, pointer
 // lines, attribute lines) must not be able to drive the user's terminal.
 
 /// `std::println`, with control characters made visible.
 macro_rules! println {
-    () => { $crate::util::emit(false, String::new(), true) };
-    ($($t:tt)*) => { $crate::util::emit(false, format!($($t)*), true) };
+    () => { $crate::text::emit(false, String::new(), true) };
+    ($($t:tt)*) => { $crate::text::emit(false, format!($($t)*), true) };
 }
 /// `std::print`, with control characters made visible.
 macro_rules! print {
-    ($($t:tt)*) => { $crate::util::emit(false, format!($($t)*), false) };
+    ($($t:tt)*) => { $crate::text::emit(false, format!($($t)*), false) };
 }
 /// `std::eprintln`, with control characters made visible.
 macro_rules! eprintln {
-    () => { $crate::util::emit(true, String::new(), true) };
-    ($($t:tt)*) => { $crate::util::emit(true, format!($($t)*), true) };
+    () => { $crate::text::emit(true, String::new(), true) };
+    ($($t:tt)*) => { $crate::text::emit(true, format!($($t)*), true) };
 }
 /// `std::eprint`, with control characters made visible.
 macro_rules! eprint {
-    ($($t:tt)*) => { $crate::util::emit(true, format!($($t)*), false) };
+    ($($t:tt)*) => { $crate::text::emit(true, format!($($t)*), false) };
 }
 
-/// Sets a limit to the memory of one document's rebuild (see `util::Capped`).
+/// Sets a limit to the memory of one document's rebuild (see `memory::Capped`).
 #[global_allocator]
-static ALLOCATOR: util::Capped = util::Capped;
+static ALLOCATOR: memory::Capped = memory::Capped;
 
 mod cli;
 mod compression;
@@ -72,9 +72,13 @@ mod document;
 mod git;
 mod integration;
 mod json;
+mod limits;
 mod log;
+mod memory;
 mod num;
 mod storage;
+mod text;
+mod threads;
 mod util;
 
 use std::{env, panic, process};

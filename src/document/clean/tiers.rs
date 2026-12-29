@@ -10,8 +10,9 @@ use crate::compression::zlib::Engine;
 use crate::compression::{patch, preflate};
 use crate::document::cache;
 use crate::document::clean::archive::Item;
+use crate::limits;
 use crate::num::to_u64;
-use crate::util::{self, Error, Result};
+use crate::util::{Error, Result};
 use crate::{debug, info, warning};
 
 /// "0" turns off the search for a compressor model.
@@ -66,15 +67,15 @@ pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deduction
     }
     let mut order = chosen(items, todo);
     order.sort_by_key(|(_, it)| Reverse(it.comp.len()));
-    let mut left = util::max_search();
+    let mut left = limits::max_search();
     for (i, it) in order {
         let size = to_u64(it.raw().len());
         if size > left {
             info!(
                 "{} is not searched for its compressor: the document's parts are past {} MiB ({})",
                 it.name,
-                util::max_search() >> 20,
-                util::MAX_SEARCH_ENV
+                limits::max_search() >> 20,
+                limits::MAX_SEARCH_ENV
             );
             continue;
         }
@@ -93,7 +94,7 @@ pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deduction
         };
         if let Some(model) = deduced.model {
             let bare = Model::bare(model.params);
-            if hints.len() < util::MAX_HINTS && !hints.contains(&bare) {
+            if hints.len() < limits::MAX_HINTS && !hints.contains(&bare) {
                 hints.push(bare);
             }
             info!(

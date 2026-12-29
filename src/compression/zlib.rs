@@ -11,8 +11,9 @@ use std::mem::{self, MaybeUninit};
 use std::ptr;
 use std::rc::Rc;
 
+use crate::limits;
 use crate::num::{to_i32, to_u32, to_u64, to_usize};
-use crate::util::{self, Error, Result};
+use crate::util::{Error, Result};
 
 /// Flush mode: take the input, write output only as blocks fill up.
 pub const Z_NO_FLUSH: i32 = 0;
@@ -678,7 +679,7 @@ pub fn scan_boundaries(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
         if rc != Z_OK {
             return Err(Error(format!("inflate failed: {rc}")));
         }
-        if offs.len() >= util::MAX_SCAN_POINTS {
+        if offs.len() >= limits::MAX_SCAN_POINTS {
             return Err(Error("the stream has more blocks than a fit follows".into()));
         }
         offs.push(to_u64(inflater.0.total_out));
