@@ -45,6 +45,22 @@ fn a_compressor_is_found_whatever_it_flushed() {
     }
 }
 
+/// After a flush at the very end, the block before it is not the last one: that
+/// must not hide which flush came in the middle.
+#[test]
+fn a_flush_in_the_middle_and_one_at_the_end() {
+    for data in [sample(3000), sample(30_000)] {
+        let n = data.len();
+        for middle in ["S", "F", "SF"] {
+            for end in ["S", "F", "P", "B", "PS"] {
+                let events = format!("1000{middle},{}{end}", n - 1000);
+                let got = found(&data, "zlib-6-8-15-0", &events, &[]);
+                assert_eq!(got.events[0].1, middle, "{events}");
+            }
+        }
+    }
+}
+
 /// More empty blocks at one place than any flushes zlib knows would leave.
 #[test]
 fn a_fit_gives_up_on_a_run_of_empty_blocks() {

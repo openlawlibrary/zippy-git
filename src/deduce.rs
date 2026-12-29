@@ -461,6 +461,7 @@ fn lookahead(
     empties: &BTreeMap<u64, usize>,
     work: &mut u64,
 ) -> Result<Option<usize>> {
+    let matched = |out: &[u8]| common_prefix(out, &target[at.min(target.len())..]);
     let mut look = c.try_clone()?;
     let mut out = Vec::new();
     let mut pos = start;
@@ -495,11 +496,14 @@ fn lookahead(
             broke = differs(target, at, &out);
         }
         if !broke {
+            // the original may have flushed here too: its last data block is not marked as final then
+            let mut flushed = out.clone();
+            look.try_clone()?.flush(Z_SYNC_FLUSH, &mut flushed)?;
             look.flush(Z_FINISH, &mut out)?;
+            return Ok(Some(matched(&out).max(matched(&flushed))));
         }
     }
-    let end = (at + out.len()).min(target.len());
-    Ok(Some(common_prefix(&out, &target[at.min(end)..end])))
+    Ok(Some(matched(&out)))
 }
 
 /// How many leading bytes of `target` the model's parameters reproduce.

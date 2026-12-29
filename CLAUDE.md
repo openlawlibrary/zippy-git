@@ -48,7 +48,7 @@ The tests are described in `tests/README.md`. They run the finished program. Uni
 - Run it a second time with `ZIPPY_TEST_AUTOCRLF=true`. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
 - Cover every change with a test, and see that test fail without the change.
 
-Last full results (2026-12-29): Linux 598 passed, with `core.autocrlf` false and true; Windows 569, with true (29 tests need Linux); unit tests 94 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
+Last full results (2026-12-29): Linux 598 passed, with `core.autocrlf` false and true; Windows 569, with true (29 tests need Linux); unit tests 95 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
 
 ## 3. Rules that must hold
 
