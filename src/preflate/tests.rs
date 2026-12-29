@@ -10,7 +10,7 @@ fn only_a_whole_stream_is_described() {
     co.flush(Z_FINISH, &mut comp).unwrap();
     let corrections = split_one(&comp).unwrap();
     assert_eq!(recreate_one(data, &corrections).unwrap(), comp);
-    let more = [&comp[..], b"more"].concat();
-    let e = split_one(&more).unwrap_err();
-    assert!(e.contains("trailing data after the deflate stream"), "{e}");
+    let more = [(&*comp), b"more"].concat();
+    let message = split_one(&more).unwrap_err();
+    assert!(message.contains("trailing data after the deflate stream"), "{message}");
 }

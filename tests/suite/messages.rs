@@ -41,7 +41,7 @@ fn clone_reader(scenario: &Scenario) -> String {
     scenario.at(scenario.client_dir()).run(&["clone", &scenario.url, "reader"]).stderr()
 }
 
-/// The repository holds zippy_smudge.log as a link to a file outside the
+/// The repository holds `zippy_smudge.log` as a link to a file outside the
 /// clone: nothing outside changes, and the failure is reported on the terminal.
 #[cfg(unix)]
 #[test]

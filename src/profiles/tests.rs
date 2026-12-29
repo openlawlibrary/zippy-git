@@ -2,12 +2,12 @@ use super::*;
 
 #[test]
 fn table_loads_and_every_profile_has_one_text() {
-    let t = table();
-    assert!(t.len() >= 16);
-    for p in t {
-        assert_eq!(p.spec(), p.listed_spec);
-        let back = parse_spec(&p.spec()).unwrap();
-        assert_eq!(back, *p, "{}", p.name);
+    let profiles = table();
+    assert!(profiles.len() >= 16);
+    for profile in profiles {
+        assert_eq!(profile.spec(), profile.listed_spec);
+        let back = parse_spec(&profile.spec()).unwrap();
+        assert_eq!(back, *profile, "{}", profile.name);
     }
 }
 
@@ -64,13 +64,13 @@ fn a_bad_table_is_refused() {
     let one = |body: &str| load_table(&format!("{{\"profiles\": [{body}]}}"));
     let ok =
         r#"{"name": "a", "engine": "zlib", "level": 6, "memlevel": 8, "wbits": 15, "strategy": 0, "flush": "none"}"#;
-    assert!(one(ok).is_ok());
+    one(ok).unwrap();
     assert!(one(&format!("{ok}, {ok}")).is_err(), "same name");
     assert!(one(&format!("{ok}, {}", ok.replace("\"a\"", "\"b\""))).is_err(), "same compressor");
-    assert!(one(&ok.replace("\"level\": 6", "\"level\": 12")).is_err());
-    assert!(one(&ok.replace("\"none\"", "\"sometimes\"")).is_err());
+    one(&ok.replace("\"level\": 6", "\"level\": 12")).unwrap_err();
+    one(&ok.replace("\"none\"", "\"sometimes\"")).unwrap_err();
     assert!(one(&ok.replace("\"strategy\"", "\"stratgy\"")).is_err(), "unknown key");
-    assert!(one("").is_err());
+    one("").unwrap_err();
 }
 
 /// Every flush a profile can name, compressed, compared and scored.
@@ -78,24 +78,24 @@ fn a_bad_table_is_refused() {
 fn a_profile_writes_and_compares() {
     let data = b"some text, some more text, and some more ".repeat(9000);
     for spec in ["zlib-6-8-15-0", "ng-6-8-15-0+sync", "zlib-1-7-15-0+tune8.4.258.32+full"] {
-        let p = parse_spec(spec).unwrap();
-        let out = compress_entry(&data, &p, BREAK_NONE, &[]).unwrap();
-        assert_eq!(matching_prefix(&data, &out, &p).unwrap(), out.len(), "{spec}");
-        assert_eq!(matching_prefix(&data, &out[..40], &p).unwrap(), 40, "{spec}");
-        assert_eq!(matching_prefix(&data, b"\xff", &p).unwrap(), 0, "{spec}");
+        let profile = parse_spec(spec).unwrap();
+        let out = compress_entry(&data, &profile, BREAK_NONE, &[]).unwrap();
+        assert_eq!(matching_prefix(&data, &out, &profile).unwrap(), out.len(), "{spec}");
+        assert_eq!(matching_prefix(&data, &out[..40], &profile).unwrap(), 40, "{spec}");
+        assert_eq!(matching_prefix(&data, b"\xff", &profile).unwrap(), 0, "{spec}");
     }
 }
 
 /// Each kind of compressor stops as soon as its reader has seen enough.
 #[test]
 fn a_profile_stops_when_it_is_told_to() {
-    let data: Vec<u8> = (0..60_000u32).flat_map(|i| (i.wrapping_mul(2_654_435_761) >> 20).to_le_bytes()).collect();
-    for p in table() {
-        let flushes = if p.flush == Flush::Full { &[100_000u64, 200_000][..] } else { &[] };
+    let data: Vec<u8> = (0..60_000_u32).flat_map(|i| (i.wrapping_mul(2_654_435_761) >> 20).to_le_bytes()).collect();
+    for profile in table() {
+        let flushes = if profile.flush == Flush::Full { &[100_000_u64, 200_000][..] } else { &[] };
         let kind = if flushes.is_empty() { BREAK_NONE } else { BREAK_FULL };
         let pieces = |stop: usize| {
             let mut seen = 0;
-            let all = stream_entry(&data, p, kind, flushes, &mut |_| {
+            let all = stream_entry(&data, profile, kind, flushes, &mut |_| {
                 seen += 1;
                 seen != stop
             });
@@ -103,7 +103,7 @@ fn a_profile_stops_when_it_is_told_to() {
         };
         let (all, n) = pieces(0);
         assert!(all && n > 0);
-        (1..=n).for_each(|stop| assert_eq!(pieces(stop), (false, stop), "{}", p.name));
+        (1..=n).for_each(|stop| assert_eq!(pieces(stop), (false, stop), "{}", profile.name));
     }
 }
 
@@ -123,8 +123,8 @@ fn a_mistake_in_the_table_is_named() {
         (r#""tune": [1, 2, 3]"#, "tune must be four whole numbers"),
         (r#""level": "six""#, "level must be a whole number"),
     ] {
-        let e = load_table(&table(rest)).unwrap_err().0;
-        assert!(e.contains("profile x") && e.contains(says), "{e}");
+        let message = load_table(&table(rest)).unwrap_err().0;
+        assert!(message.contains("profile x") && message.contains(says), "{message}");
     }
     for (text, says) in [
         ("{}", "no \"profiles\" list"),
@@ -134,7 +134,7 @@ fn a_mistake_in_the_table_is_named() {
             "no engine",
         ),
     ] {
-        let e = load_table(text).unwrap_err().0;
-        assert!(e.contains(says), "{e}");
+        let message = load_table(text).unwrap_err().0;
+        assert!(message.contains(says), "{message}");
     }
 }

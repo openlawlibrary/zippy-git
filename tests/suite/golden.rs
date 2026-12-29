@@ -12,10 +12,10 @@
 //! change in the choice of profile, in an attribute or in the LFS split shows
 //! here, where the round trips see nothing.
 //!
-//! ZIPPY_UPDATE_GOLDEN=1 writes the set for the version this build writes, from
+//! `ZIPPY_UPDATE_GOLDEN=1` writes the set for the version this build writes, from
 //! the documents of the newest set; older sets are never changed. For a new
 //! case, add a folder with its document (and `track`) and its name below, then
-//! update. Real documents (ZIPPY_CORPUS) keep their golden pointers next to
+//! update. Real documents (`ZIPPY_CORPUS`) keep their golden pointers next to
 //! them, in <corpus>/.golden/<version>/: a pointer shows names, sizes and
 //! hashes of parts.
 
@@ -51,7 +51,7 @@ fn tracking(path: &Path, lfs: &str) -> Repo {
     let repo = Repo::init(path);
     repo.cmd(&["zippy", "track"])
         .args(PATTERNS)
-        .args(&git::words(lfs).iter().map(|s| s.as_str()).collect::<Vec<_>>())
+        .args(&git::words(lfs).iter().map(String::as_str).collect::<Vec<_>>())
         .run()
         .check();
     repo
@@ -152,10 +152,10 @@ fn write_fixture(fixture: &Path, repo: &Repo, name: &str, data: &[u8], pointer: 
     std::fs::write(fixture.join(name), data).unwrap();
     std::fs::write(fixture.join("pointer"), pointer).unwrap();
     std::fs::write(fixture.join("track"), format!("{lfs}\n")).unwrap();
-    let date = "2000-01-01T00:00:00Z";
+    let when = "2000-01-01T00:00:00Z";
     let commit = repo
         .cmd(&["commit-tree", &fields(pointer)["TREE"], "-m", "golden parts"])
-        .envs(&[("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)])
+        .envs(&[("GIT_AUTHOR_DATE", when), ("GIT_COMMITTER_DATE", when)])
         .run()
         .check();
     repo.run(&["update-ref", REF, commit.stdout().trim()]);
@@ -219,7 +219,7 @@ fn generated_documents_are_the_golden_ones() {
 
 // --- real documents ---
 
-/// The documents under ZIPPY_CORPUS; none without it.
+/// The documents under `ZIPPY_CORPUS`; none without it.
 pub fn corpus() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).flatten() {

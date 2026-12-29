@@ -141,7 +141,7 @@ fn file_names_only_posix_allows() {
         "a.docx",
     ];
     let (scenario, p) = pushed(Pushed::docs(&names.map(|n| (n, "small"))));
-    names.sort();
+    names.sort_unstable();
     assert_eq!(p.documents("HEAD"), names);
     let fresh = checks::fresh_clone(&scenario);
     for path in names {
@@ -198,7 +198,7 @@ cases! { odd_environment_value:
     cache => ("ZIPPY_CACHE", "1"),
 }
 
-/// ZIPPY_LOG=debug where the log cannot be written: the filter still works.
+/// `ZIPPY_LOG=debug` where the log cannot be written: the filter still works.
 #[test]
 fn log_file_cannot_be_written() {
     let (_scenario, p) = pushed(Pushed::default());

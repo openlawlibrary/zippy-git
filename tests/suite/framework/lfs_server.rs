@@ -106,7 +106,7 @@ fn answer(mut to: TcpStream, git_dir: &std::path::Path, base: &str, served: &Mut
 fn batch(asked: &str, base: &str) -> String {
     let value = |object: &str, key: &str| {
         let rest = object.split_once(&format!("\"{key}\":"))?.1.trim_start().trim_start_matches('"');
-        Some(rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>())
+        Some(rest.chars().take_while(char::is_ascii_alphanumeric).collect::<String>())
     };
     let list = asked.split_once("\"objects\":").map_or("", |(_, l)| l);
     let objects: Vec<String> = list

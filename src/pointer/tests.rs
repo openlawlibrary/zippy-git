@@ -8,7 +8,7 @@ const PROFILE: &str = "zlib-6-8-15-0";
 fn pointer(profile: &str, more: &[&str]) -> String {
     let (tree, hash) = ("a".repeat(40), "b".repeat(64));
     let head = format!("{POINTER_MAGIC} {POINTER_NOTICE}\nVERSION 1.0\nTREE {tree}\nHASH {hash}\nPROFILE {profile}\n");
-    more.iter().fold(head, |t, l| t + l + "\n")
+    more.iter().fold(head, |text, line| format!("{text}{line}\n"))
 }
 
 fn entry(items: &str) -> String {
@@ -17,8 +17,8 @@ fn entry(items: &str) -> String {
 
 #[track_caller]
 fn refused(text: &str, why: &str) {
-    let e = parse(text).map(|_| ()).unwrap_err().0;
-    assert!(e.contains(why), "{e:?} does not say {why:?}");
+    let message = parse(text).map(|_| ()).unwrap_err().0;
+    assert!(message.contains(why), "{message:?} does not say {why:?}");
 }
 
 /// What `parse` reads, `write` writes again, byte for byte.
@@ -47,12 +47,20 @@ fn a_pointer_has_one_text() {
         ),
     ];
     for text in texts {
-        let p = parse(&text).unwrap();
-        let fallback = p.fallback.as_deref();
-        let again = write(&p.tree, &p.hash, &p.profile, &p.entries, fallback, &p.archive_comment, p.layout);
+        let pointer = parse(&text).unwrap();
+        let fallback = pointer.fallback.as_deref();
+        let again = write(
+            &pointer.tree,
+            &pointer.hash,
+            &pointer.profile,
+            &pointer.entries,
+            fallback,
+            &pointer.archive_comment,
+            pointer.layout,
+        );
         assert_eq!(again.unwrap(), text);
-        assert_eq!(parse(&text.replace('\n', "\r\n")).unwrap().entries, p.entries, "with CRLF line ends");
-        assert_eq!(tree_of_pointer(text.as_bytes()), Some(p.tree));
+        assert_eq!(parse(&text.replace('\n', "\r\n")).unwrap().entries, pointer.entries, "with CRLF line ends");
+        assert_eq!(tree_of_pointer(text.as_bytes()), Some(pointer.tree));
     }
 }
 
@@ -92,20 +100,20 @@ fn damaged_entries_are_refused() {
         (" comment=FF", "bad byte string"),
         (" comment=(5", "bad byte string"),
         (" comment=(05)", "bad byte string"),
-        (" comment=(é)", "bad byte string"),
+        (" comment=(\u{e9})", "bad byte string"),
         (" comment=(99999999999999999999)", "bad byte string"),
         (" comment=(65536)", "longer than 65535"),
         (" comment=(65535)00", "longer than 65535"),
         (" preflate=AAEC", "without a FALLBACK line"),
         ("%2", "bad escape"),
         ("%2g", "bad escape"),
-        ("%é", "bad escape"),
-        ("é", "unescaped character"),
+        ("%\u{e9}", "bad escape"),
+        ("\u{e9}", "unescaped character"),
     ] {
         refused(&entry(items), why);
     }
     refused(&pointer(PROFILE, &[DEFAULTS, "ENTRY "]), "empty entry name");
-    refused(&pointer(PROFILE, &[DEFAULTS, &format!("ENTRY {}", "a".repeat(65536))]), "longer than 65535");
+    refused(&pointer(PROFILE, &[DEFAULTS, &format!("ENTRY {}", "a".repeat(0x1_0000))]), "longer than 65535");
 }
 
 #[test]
@@ -161,10 +169,10 @@ fn a_pointer_has_limits() {
     let entries = "ENTRY a\n".repeat(MAX_ENTRIES);
     let most = pointer(PROFILE, &[DEFAULTS, entries.trim_end()]);
     assert_eq!(parse(&most).unwrap().entries.len(), MAX_ENTRIES);
-    refused(&(most + "ENTRY a\n"), "more than 65534 entries");
+    refused(&format!("{most}ENTRY a\n"), "more than 65534 entries");
     // a few characters each that stand for 64 KiB
-    let entries = "ENTRY a comment=(65535)\n".repeat((MAX_POINTER_FIELD_BYTES >> 16) + 2);
-    refused(&pointer(PROFILE, &[DEFAULTS, entries.trim_end()]), "add up to more than 64 MiB");
+    let long = "ENTRY a comment=(65535)\n".repeat((MAX_POINTER_FIELD_BYTES >> 16) + 2);
+    refused(&pointer(PROFILE, &[DEFAULTS, long.trim_end()]), "add up to more than 64 MiB");
 }
 
 /// A later minor version may add lines and keys; this build passes over them.
@@ -172,8 +180,8 @@ fn a_pointer_has_limits() {
 fn a_newer_minor_version_is_read() {
     let more = ["NEW line", "ARCHIVE layout=1 new=1", &format!("{DEFAULTS} new=2"), "ENTRY a new=3"];
     let text = pointer(PROFILE, &more).replace("VERSION 1.0", "VERSION 1.7");
-    let p = parse(&text).unwrap();
-    assert_eq!((p.version, p.layout, p.entries.len()), ((1, 7), true, 1));
+    let pointer = parse(&text).unwrap();
+    assert_eq!((pointer.version, pointer.layout, pointer.entries.len()), ((1, 7), true, 1));
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use std::iter;
 
 const TEXT: &[u8] = b"one two three one two three one two three four";
 
@@ -15,9 +16,9 @@ fn every_codec_comes_back() {
     for preset in ["0", "6", "9", "6e"] {
         assert_eq!(decompress(METHOD_LZMA, &lzma(preset, TEXT), 1000).unwrap(), TEXT);
     }
-    let long: Vec<u8> = (0..300_000u32).flat_map(|i| (i % 7919).to_le_bytes()).collect();
-    assert!(decompress(METHOD_LZMA, &lzma("1", &long), long.len()).unwrap() == long);
-    assert!(decompress(METHOD_BZIP2, &compress("bzip2-1", &long).unwrap(), long.len()).unwrap() == long);
+    let long: Vec<u8> = (0..300_000_u32).flat_map(|i| (i % 7919).to_le_bytes()).collect();
+    assert_eq!(decompress(METHOD_LZMA, &lzma("1", &long), long.len()).unwrap(), long);
+    assert_eq!(decompress(METHOD_BZIP2, &compress("bzip2-1", &long).unwrap(), long.len()).unwrap(), long);
 }
 
 #[test]
@@ -25,9 +26,9 @@ fn damaged_streams_are_errors() {
     let bz = compress("bzip2-9", TEXT).unwrap();
     let lz = lzma("6", TEXT);
     let changed = |data: &[u8], at: usize| {
-        let mut d = data.to_vec();
-        d[at] ^= 0xFF;
-        d
+        let mut bytes = data.to_vec();
+        bytes[at] ^= 0xFF;
+        bytes
     };
     for (method, comp, limit) in [
         (METHOD_BZIP2, &bz[..bz.len() - 4], 1000), // cut short
@@ -73,23 +74,23 @@ fn only_real_codec_names_compress() {
 fn the_codec_is_found_or_the_closest_comes_first() {
     let bz = compress("bzip2-3", TEXT).unwrap();
     assert_eq!(deduce(METHOD_BZIP2, TEXT, &bz).unwrap().0.as_deref(), Some("bzip2-3"));
-    let (exact, near) = deduce(METHOD_BZIP2, TEXT, &[&bz[..], b"tail"].concat()).unwrap();
+    let (exact, near) = deduce(METHOD_BZIP2, TEXT, &[(&*bz), b"tail"].concat()).unwrap();
     assert_eq!((exact, near.len(), near[0].as_str()), (None, 9, "bzip2-3"));
     let lz = lzma("0", TEXT);
-    let (exact, near) = deduce(METHOD_LZMA, TEXT, &[&lz[..], b"tail"].concat()).unwrap();
-    assert_eq!((exact, near.len()), (None, 20));
-    assert!(candidates(8, &bz).unwrap().is_empty());
+    let (found, tried) = deduce(METHOD_LZMA, TEXT, &[(&*lz), b"tail"].concat()).unwrap();
+    assert_eq!((found, tried.len()), (None, 20));
+    assert_eq!(candidates(8, &bz).unwrap(), Vec::<String>::new());
 }
 
 /// Data that does not get smaller: the output runs full many times.
 #[test]
 fn incompressible_data_comes_back() {
-    let mut x = 1u64;
+    let mut x = 1_u64;
     let next = || {
         x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        (x >> 56) as u8
+        x.to_be_bytes()[0]
     };
-    let data: Vec<u8> = std::iter::repeat_with(next).take(3 << 20).collect();
+    let data: Vec<u8> = iter::repeat_with(next).take(3 << 20).collect();
     for (method, comp) in [(METHOD_BZIP2, compress("bzip2-9", &data).unwrap()), (METHOD_LZMA, lzma("1", &data))] {
         assert!(decompress(method, &comp, data.len()).unwrap() == data, "{method}");
     }

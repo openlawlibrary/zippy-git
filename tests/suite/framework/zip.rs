@@ -35,7 +35,7 @@ impl Deflate {
         unsafe {
             let mut s: Box<libz_sys::z_stream> = Box::new(zeroed_stream());
             let rc = libz_sys::deflateInit2_(
-                &mut *s,
+                &raw mut *s,
                 self.level,
                 libz_sys::Z_DEFLATED,
                 self.wbits,
@@ -62,7 +62,7 @@ impl Deflate {
                 feed(&mut s, &[], mode, &mut out);
             }
             feed(&mut s, &[], libz_sys::Z_FINISH, &mut out);
-            libz_sys::deflateEnd(&mut *s);
+            libz_sys::deflateEnd(&raw mut *s);
             out
         }
     }
@@ -96,7 +96,7 @@ fn zeroed_stream() -> libz_sys::z_stream {
 }
 
 unsafe fn feed(s: &mut libz_sys::z_stream, data: &[u8], flush: i32, out: &mut Vec<u8>) {
-    s.next_in = data.as_ptr() as *mut u8;
+    s.next_in = data.as_ptr().cast_mut();
     s.avail_in = data.len() as u32;
     loop {
         let mut buf = [0u8; 16384];
@@ -125,14 +125,14 @@ pub fn bzip2(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; data.len() + data.len() / 100 + 1000];
     unsafe {
         let mut s: bzip2_sys::bz_stream = std::mem::zeroed();
-        assert_eq!(bzip2_sys::BZ2_bzCompressInit(&mut s, 9, 0, 0), bzip2_sys::BZ_OK);
+        assert_eq!(bzip2_sys::BZ2_bzCompressInit(&raw mut s, 9, 0, 0), bzip2_sys::BZ_OK);
         s.next_in = data.as_ptr() as *mut _;
         s.avail_in = data.len() as u32;
-        s.next_out = out.as_mut_ptr() as *mut _;
+        s.next_out = out.as_mut_ptr().cast();
         s.avail_out = out.len() as u32;
-        assert_eq!(bzip2_sys::BZ2_bzCompress(&mut s, bzip2_sys::BZ_FINISH), bzip2_sys::BZ_STREAM_END);
+        assert_eq!(bzip2_sys::BZ2_bzCompress(&raw mut s, bzip2_sys::BZ_FINISH), bzip2_sys::BZ_STREAM_END);
         let left = s.avail_out as usize;
-        bzip2_sys::BZ2_bzCompressEnd(&mut s);
+        bzip2_sys::BZ2_bzCompressEnd(&raw mut s);
         out.truncate(out.len() - left);
     }
     out
@@ -148,9 +148,9 @@ pub fn lzma(data: &[u8]) -> Vec<u8> {
 pub fn lzma_with(data: &[u8], dictionary: Option<u32>) -> Vec<u8> {
     unsafe {
         let mut options: lzma_sys::lzma_options_lzma = std::mem::zeroed();
-        assert_eq!(lzma_sys::lzma_lzma_preset(&mut options, 6), 0);
+        assert_eq!(lzma_sys::lzma_lzma_preset(&raw mut options, 6), 0);
         let filters = [
-            lzma_sys::lzma_filter { id: lzma_sys::LZMA_FILTER_LZMA1, options: &mut options as *mut _ as *mut _ },
+            lzma_sys::lzma_filter { id: lzma_sys::LZMA_FILTER_LZMA1, options: (&raw mut options).cast() },
             lzma_sys::lzma_filter { id: lzma_sys::LZMA_VLI_UNKNOWN, options: std::ptr::null_mut() },
         ];
         let mut props = [0u8; 5];
@@ -166,7 +166,7 @@ pub fn lzma_with(data: &[u8], dictionary: Option<u32>) -> Vec<u8> {
             data.as_ptr(),
             data.len(),
             body.as_mut_ptr(),
-            &mut n,
+            &raw mut n,
             body.len(),
         );
         assert_eq!(rc, lzma_sys::LZMA_OK, "lzma");

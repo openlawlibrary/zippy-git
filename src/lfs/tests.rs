@@ -2,19 +2,22 @@ use super::*;
 
 #[test]
 fn a_url_loses_its_user_and_token() {
-    let f = without_credentials;
+    let strip = without_credentials;
     assert_eq!(
-        f("batch request: https://ana:s3cret@lfs.example/x/y: 403"),
+        strip("batch request: https://ana:s3cret@lfs.example/x/y: 403"),
         "batch request: https://lfs.example/x/y: 403"
     );
-    assert_eq!(f("see https://lfs.example/a@b and ssh://git@host/r"), "see https://lfs.example/a@b and ssh://host/r");
-    assert_eq!(f("no url here: a@b"), "no url here: a@b");
+    assert_eq!(
+        strip("see https://lfs.example/a@b and ssh://git@host/r"),
+        "see https://lfs.example/a@b and ssh://host/r"
+    );
+    assert_eq!(strip("no url here: a@b"), "no url here: a@b");
     // a signed URL: the token is in the query
     assert_eq!(
-        f("GET https://s3.example/o/ab?X-Amz-Signature=abc&X-Amz-Credential=k: 403 again"),
+        strip("GET https://s3.example/o/ab?X-Amz-Signature=abc&X-Amz-Credential=k: 403 again"),
         "GET https://s3.example/o/ab?... 403 again"
     );
-    assert_eq!(f("https://u:p@h/p#frag"), "https://h/p?...");
+    assert_eq!(strip("https://u:p@h/p#frag"), "https://h/p?...");
 }
 
 fn git_lfs_says(reason: &str) -> String {
@@ -45,8 +48,8 @@ fn the_reason_is_shown_not_the_progress_line() {
 
 #[test]
 fn a_missing_login_is_recognised() {
-    let e = git_lfs_says("batch response: Git credentials for https://ana:s3cret@lfs.example/o/r not found.");
-    assert_eq!(e, format!("{NO_LOGIN} (Git credentials for https://lfs.example/o/r not found)"));
+    let message = git_lfs_says("batch response: Git credentials for https://ana:s3cret@lfs.example/o/r not found.");
+    assert_eq!(message, format!("{NO_LOGIN} (Git credentials for https://lfs.example/o/r not found)"));
     assert!(git_lfs_says("Authentication required: https://lfs.example/o/r").starts_with(NO_LOGIN));
     assert!(!git_lfs_says("dial tcp: lookup lfs.example: no such host").starts_with(NO_LOGIN));
 }
@@ -65,7 +68,7 @@ fn a_pointer_is_read_like_git_lfs_reads_it() {
         text.replace("sha256:ab", "sha256:AB"),
         text.replace("sha256:ab", "sha256:"),
         text.replace("spec/v1", "spec/v2"),
-        text + &" ".repeat(MAX_POINTER_SIZE),
+        format!("{text}{}", " ".repeat(MAX_POINTER_SIZE)),
     ] {
         assert_eq!(parse_pointer(bad.as_bytes()), None, "{bad}");
     }

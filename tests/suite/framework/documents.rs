@@ -1,5 +1,5 @@
 //! Test documents, generated: the repository is public, so no real ones
-//! (those come in through ZIPPY_CORPUS). A Document is a value: the same
+//! (those come in through `ZIPPY_CORPUS`). A Document is a value: the same
 //! fields give the same bytes on every run and every system, and an edit
 //! returns a new Document.
 
@@ -113,7 +113,7 @@ impl Document {
         let j = letters[(n / count) % letters.len()];
         let c = p.as_bytes()[j] as char;
         let swapped = if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() };
-        p.replace_range(j..j + 1, &swapped.to_string());
+        p.replace_range(j..=j, &swapped.to_string());
         new
     }
 

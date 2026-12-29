@@ -148,7 +148,7 @@ pub fn one_character_fetch(scenario: &Scenario, alice: &Client) -> u64 {
 }
 
 /// The same for a fetch, from a server set up as recommended
-/// (pack.useSparse=false). The default server: known_gaps.rs.
+/// (pack.useSparse=false). The default server: `known_gaps.rs`.
 #[test]
 fn one_character_fetch_size() {
     let (scenario, p) = pushed(Pushed { lfs: Lfs::No, ..Pushed::docs(&[("big.docx", "large")]) });

@@ -483,7 +483,7 @@ fn hidden_refs_are_part_of_the_setup() {
     p.run(&["config", "--unset", "zippy.setup"]);
     next_version(&p);
     hidden();
-    assert!(!p.git(&["config", "zippy.setup"]).is_empty());
+    assert_ne!(p.git(&["config", "zippy.setup"]), "");
 }
 
 /// Unpushed versions stay behind after uninstall: their ref is named.

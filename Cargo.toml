@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.89"
 description = "Store zip-based documents (.docx, .odt, .epub) unpacked in git and rebuild them byte-identical"
 license = "Apache-2.0"
+readme = "README.md"
+keywords = ["git", "docx", "odt", "epub", "zip"]
+categories = ["command-line-utilities", "development-tools", "compression"]
 repository = "https://github.com/openlawlibrary/zippy-git"
 
 [[bin]]

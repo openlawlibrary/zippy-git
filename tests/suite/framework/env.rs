@@ -24,22 +24,21 @@ pub static ENV: LazyLock<Env> = LazyLock::new(set_up);
 
 pub const EXE: &str = if cfg!(windows) { "git-zippy.exe" } else { "git-zippy" };
 
-/// The program under test: ZIPPY_BIN, or the one cargo just built.
+/// The program under test: `ZIPPY_BIN`, or the one cargo just built.
 fn program() -> PathBuf {
-    let path =
-        std::env::var_os("ZIPPY_BIN").map(PathBuf::from).unwrap_or_else(|| env!("CARGO_BIN_EXE_git-zippy").into());
+    let path = std::env::var_os("ZIPPY_BIN").map_or_else(|| env!("CARGO_BIN_EXE_git-zippy").into(), PathBuf::from);
     assert!(path.is_file(), "ZIPPY_BIN: no such file: {}", path.display());
     std::path::absolute(path).unwrap()
 }
 
-/// `core.autocrlf` everywhere: ZIPPY_TEST_AUTOCRLF, default false.
+/// `core.autocrlf` everywhere: `ZIPPY_TEST_AUTOCRLF`, default false.
 pub fn autocrlf() -> String {
     std::env::var("ZIPPY_TEST_AUTOCRLF").unwrap_or_else(|_| "false".into())
 }
 
 /// A number from the environment, for the random scenarios.
 pub fn setting(name: &str, default: u64) -> u64 {
-    std::env::var(name).map(|v| v.parse().unwrap_or_else(|_| panic!("{name}: not a number: {v}"))).unwrap_or(default)
+    std::env::var(name).map_or(default, |v| v.parse().unwrap_or_else(|_| panic!("{name}: not a number: {v}")))
 }
 
 fn set_up() -> Env {
@@ -128,8 +127,8 @@ fn remove_old_runs(temp: &Path) {
 }
 
 /// Is the program a build with `--features fault-injection`? Only such a one
-/// reads ZIPPY_DEBUG_FAIL. The tests that need it are ignored without the
-/// feature; this catches a ZIPPY_BIN without it.
+/// reads `ZIPPY_DEBUG_FAIL`. The tests that need it are ignored without the
+/// feature; this catches a `ZIPPY_BIN` without it.
 pub fn fault_injection_build() -> bool {
     let out = Command::new(ENV.bin.join(EXE)).arg("version").output().unwrap();
     String::from_utf8_lossy(&out.stdout).contains("fault injection")
@@ -145,7 +144,7 @@ pub fn remove_all(path: &Path) {
                 writable(&e.path());
             } else if m.permissions().readonly() {
                 let mut p = m.permissions();
-                #[allow(clippy::permissions_set_readonly_false)] // Windows only
+                #[expect(clippy::permissions_set_readonly_false, reason = "Only on Windows")]
                 p.set_readonly(false);
                 let _ = std::fs::set_permissions(e.path(), p);
             }

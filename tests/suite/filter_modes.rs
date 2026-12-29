@@ -14,7 +14,7 @@ enum Mode {
     Delayed,
     /// The same, every document in a temporary file instead of in memory.
     Spill,
-    /// Rebuilt in several processes (ZIPPY_POOL).
+    /// Rebuilt in several processes (`ZIPPY_POOL`).
     Processes,
     /// One process per document: a configuration without
     /// filter.zippy.process.
@@ -121,7 +121,7 @@ cases! { failed_documents_do_not_stop_the_others:
     single => (Mode::Single),
 }
 
-/// A normal add and checkout write no log file; ZIPPY_LOG=debug does.
+/// A normal add and checkout write no log file; `ZIPPY_LOG=debug` does.
 #[test]
 fn logs_only_on_request() {
     let (_scenario, p) = pushed(Pushed::default());

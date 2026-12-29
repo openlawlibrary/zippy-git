@@ -1,4 +1,7 @@
 use super::*;
+use std::io;
+use std::panic;
+use std::str;
 
 #[test]
 fn a_suggested_command_is_safe_in_the_shell_it_is_pasted_into() {
@@ -30,7 +33,7 @@ fn a_suggested_command_is_safe_in_the_shell_it_is_pasted_into() {
 #[test]
 fn fits_of_a_document_cost_a_multiple_of_its_size() {
     // 65,534 entries of 100 bytes, three fits each: under 7 GiB, not terabytes
-    assert!(fit_budget(100) * 65_534 * 3 < 7 << 30);
+    assert!(fit_budget(100) * 0xFFFE * 3 < 7 << 30);
     assert_eq!(fit_budget(0), 0);
     assert_eq!(fit_budget(1 << 20), (64 << 20) + (1 << 20));
 }
@@ -38,8 +41,8 @@ fn fits_of_a_document_cost_a_multiple_of_its_size() {
 #[test]
 fn control_characters_are_made_visible() {
     assert_eq!(visible("a\x1b[2Jb\nc", true), "a\\x1b[2Jb\nc");
-    assert_eq!(q("a\nb\rc\u{9b}d"), "a\\nb\\rc\\x9bd");
-    assert_eq!(q("plain name.docx"), "plain name.docx");
+    assert_eq!(quote("a\nb\rc\u{9b}d"), "a\\nb\\rc\\x9bd");
+    assert_eq!(quote("plain name.docx"), "plain name.docx");
 }
 
 #[test]
@@ -54,37 +57,37 @@ fn shell_words() {
 #[test]
 fn hexadecimal() {
     assert_eq!((hex(b"\x00\xaf"), from_hex("00af").unwrap()), ("00af".into(), b"\x00\xaf".to_vec()));
-    for bad in ["0", "0g", "aé0"] {
+    for bad in ["0", "0g", "a\u{e9}0"] {
         assert_eq!(from_hex(bad), None, "{bad}");
     }
 }
 
 #[test]
 fn numbers_past_the_end_are_none() {
-    let b = [1, 0, 0, 0, 0, 0, 0, 0];
-    assert_eq!((read_u16(&b, 0), read_u32(&b, 0), read_u64(&b, 0)), (Some(1), Some(1), Some(1)));
-    assert_eq!((read_u16(&b, 7), read_u32(&b, 5), read_u64(&b, 1)), (None, None, None));
+    let bytes = [1, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!((read_u16(&bytes, 0), read_u32(&bytes, 0), read_u64(&bytes, 0)), (Some(1), Some(1), Some(1)));
+    assert_eq!((read_u16(&bytes, 7), read_u32(&bytes, 5), read_u64(&bytes, 1)), (None, None, None));
 }
 
 #[test]
 fn a_panic_becomes_an_error() {
-    let say = |r: Result<()>| r.unwrap_err().to_string();
+    let say = |result: Result<()>| result.unwrap_err().to_string();
     assert_eq!(say(guard(|| panic!("text"))), "internal error: text");
     assert_eq!(say(guard(|| panic!("number {}", 5))), "internal error: number 5");
-    assert_eq!(say(guard(|| std::panic::panic_any(5))), "internal error: no message");
+    assert_eq!(say(guard(|| panic::panic_any(5))), "internal error: no message");
 }
 
 #[test]
 fn errors_of_other_libraries_keep_their_message() {
-    let bad = std::str::from_utf8(b"abc\xff".as_slice()).unwrap_err();
+    let bad = str::from_utf8(b"abc\xff".as_slice()).unwrap_err();
     assert_eq!(Error::from(bad).0, bad.to_string());
-    assert_eq!(Error::from(std::io::Error::other("disk")).0, "disk");
+    assert_eq!(Error::from(io::Error::other("disk")).0, "disk");
     assert_eq!(Error::from(git2::Error::from_str("git")).0, "git");
 }
 
 #[test]
 fn characters_that_reorder_text_are_made_visible() {
-    assert_eq!(q("a\u{202e}xcod.exe"), "a\\u{202e}xcod.exe");
+    assert_eq!(quote("a\u{202e}xcod.exe"), "a\\u{202e}xcod.exe");
 }
 
 #[test]

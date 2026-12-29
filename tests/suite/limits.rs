@@ -214,7 +214,8 @@ fn compressor_search_has_a_budget_per_document() {
         let words: Vec<String> = (0..400).map(&mut word).collect();
         let mut text = String::from("<w>");
         while text.len() < size {
-            text += random.choice(&words);
+            let word: &String = random.choice(&words);
+            text += word;
             text.push(' ');
         }
         text += "</w>";
@@ -417,12 +418,13 @@ fn stand_in_for_git_lfs(scenario: &Scenario, script: &str) {
 /// a.docx's pointer with images that are LFS objects nobody has.
 #[cfg(unix)]
 fn with_missing_images(p: &Client, count: usize) -> Vec<u8> {
+    use std::fmt::Write as _;
     let mut lines = p.tree_lines(&tree_of(p, "a.docx"));
     let mut text = pointer(p);
     for i in 0..count {
         let lfs = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{i:064x}\nsize 5\n");
         lines.push(blob_line(&p.hash_object(lfs), &format!("img{i:03}.png")));
-        text += &format!("ENTRY img{i:03}.png\n");
+        writeln!(text, "ENTRY img{i:03}.png").unwrap();
     }
     with_tree(&text, &p.tree(&lines))
 }
@@ -461,7 +463,7 @@ fn long_error_text_from_git_lfs() {
 
 /// The single-file filter is one process per document. A fetch that did not
 /// bring the parts is not repeated for the next document a moment later;
-/// ZIPPY_FETCH_NOW (`git zippy checkout`) always fetches.
+/// `ZIPPY_FETCH_NOW` (`git zippy checkout`) always fetches.
 #[test]
 fn single_file_smudge_does_not_fetch_every_time() {
     let (scenario, p) = one();

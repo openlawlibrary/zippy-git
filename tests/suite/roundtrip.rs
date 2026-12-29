@@ -78,7 +78,7 @@ fn odd_filenames() {
     ];
     let documents: Vec<(&str, &str)> = names.iter().map(|n| (*n, "small")).collect();
     let (scenario, p) = pushed(Pushed { patterns: &["*.docx", "*.DOCX", "*.odt"], ..named(&documents) });
-    names.sort();
+    names.sort_unstable();
     assert_eq!(p.documents("HEAD"), names);
     checks::fresh_clone(&scenario);
 }
@@ -312,7 +312,7 @@ fn checkout_of_an_old_revision() {
     checks::worktree(&p);
 }
 
-/// Word's and LibreOffice's lock files go into .gitignore once, so that
+/// Word's and `LibreOffice`'s lock files go into .gitignore once, so that
 /// `git add -A` beside an open document does not commit them.
 #[test]
 fn track_ignores_office_lock_files() {
@@ -330,7 +330,7 @@ fn track_ignores_office_lock_files() {
     assert_eq!(p.git(&["ls-files"]).lines().collect::<Vec<_>>(), [".gitattributes", ".gitignore"]);
 }
 
-/// Real documents (ZIPPY_CORPUS=folder): stored, pushed, checked out anew.
+/// Real documents (`ZIPPY_CORPUS=folder)`: stored, pushed, checked out anew.
 #[test]
 fn corpus_documents() {
     let documents = crate::golden::corpus();

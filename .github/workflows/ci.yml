@@ -41,6 +41,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets --features fault-injection -- -D warnings
 
+  oldest-rust:
+    name: Builds with the oldest Rust we promise
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          oldest=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$oldest" --profile minimal
+          cargo "+$oldest" check --locked --all-targets --features fault-injection
+
   tests:
     name: Tests (${{ matrix.os }}, autocrlf ${{ matrix.autocrlf }})
     strategy:

@@ -109,7 +109,7 @@ fn reset_soft_and_mixed() {
     p.edit_and_commit("a.docx", "v2");
     let v2 = p.read("a.docx");
     p.run(&["reset", "-q", "--soft", &start]);
-    assert!(p.conflicts().is_empty());
+    assert_eq!(p.conflicts(), Vec::<String>::new());
     assert_eq!(p.git(&["diff", "--cached", "--name-only"]), "a.docx");
     p.run(&["reset", "-q", "--mixed", &start]);
     assert!(p.read("a.docx") == v2);

@@ -2,58 +2,70 @@
 //! model's output, tag = 2n+1 then varint m skips n bytes of it and inserts
 //! the next m bytes of the patch.
 
+use crate::difflib;
+use crate::difflib::Tag;
+use crate::num::{to_u64, to_usize};
 use crate::util::{Error, Result, common_prefix};
 
+/// The first bytes of every patch.
 pub const PATCH_MAGIC: &[u8] = b"ZR1";
+/// This many equal bytes in a row end a replaced piece; fewer are replaced along with it.
 const SAME_RUN: usize = 8;
-/// Inputs up to this size (together) are diffed with SequenceMatcher.
+/// Inputs up to this size (together) are diffed with `SequenceMatcher`.
 pub const DIFF_LIMIT: usize = 1 << 18;
 
+/// Appends `n`, 7 bits a byte, lowest first; the top bit says that more follow.
 pub fn varint(mut n: u64, out: &mut Vec<u8>) {
     loop {
-        let b = (n & 0x7F) as u8;
+        let [low, ..] = n.to_le_bytes();
+        let byte = low & 0x7F;
         n >>= 7;
         if n != 0 {
-            out.push(b | 0x80);
+            out.push(byte | 0x80);
         } else {
-            out.push(b);
+            out.push(byte);
             return;
         }
     }
 }
 
+/// The number `varint` wrote at `buf[i..]`, and the position after it.
 pub fn read_varint(buf: &[u8], mut i: usize) -> Result<(u64, usize)> {
     let mut n: u64 = 0;
-    let mut shift = 0u32;
+    let mut shift = 0_u32;
     loop {
-        let Some(&b) = buf.get(i) else {
+        let Some(&byte) = buf.get(i) else {
             return Err(Error("truncated residual".into()));
         };
         i += 1;
         if shift < 64 {
-            n |= ((b & 0x7F) as u64) << shift;
+            n |= u64::from(byte & 0x7F) << shift;
         }
         shift += 7;
-        if b & 0x80 == 0 {
+        if byte & 0x80 == 0 {
             return Ok((n, i));
         }
     }
 }
 
 /// A patch from `have` (a model's output) to `want` (the original stream).
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Prefix and suffix together are no longer than the shorter side; the walk stays below the common length"
+)]
 pub fn make_patch(have: &[u8], want: &[u8]) -> Vec<u8> {
-    let p = common_prefix(have, want);
-    let lim = have.len().min(want.len()) - p;
-    let mut s = 0;
-    while s < lim && have[have.len() - 1 - s] == want[want.len() - 1 - s] {
-        s += 1;
+    let prefix = common_prefix(have, want);
+    let lim = have.len().min(want.len()) - prefix;
+    let mut suffix = 0;
+    while suffix < lim && have[have.len() - 1 - suffix] == want[want.len() - 1 - suffix] {
+        suffix += 1;
     }
     let mut ops = PATCH_MAGIC.to_vec();
-    if p > 0 {
-        varint(2 * p as u64, &mut ops);
+    if prefix > 0 {
+        varint(2 * to_u64(prefix), &mut ops);
     }
-    let mid_have = &have[p..have.len() - s];
-    let mid_want = &want[p..want.len() - s];
+    let mid_have = &have[prefix..have.len() - suffix];
+    let mid_want = &want[prefix..want.len() - suffix];
     if mid_have.len() == mid_want.len() {
         let n = mid_want.len();
         let mut i = 0;
@@ -63,59 +75,60 @@ pub fn make_patch(have: &[u8], want: &[u8]) -> Vec<u8> {
                 j += 1;
             }
             if j > i {
-                varint(2 * (j - i) as u64, &mut ops);
+                varint(2 * to_u64(j - i), &mut ops);
             }
             // (the last bytes differ, or they would be part of the suffix: j < n)
-            let mut k = j;
+            let mut end = j;
             let mut same = 0;
-            while k < n && same < SAME_RUN {
-                same = if mid_have[k] == mid_want[k] { same + 1 } else { 0 };
-                k += 1;
+            while end < n && same < SAME_RUN {
+                same = if mid_have[end] == mid_want[end] { same + 1 } else { 0 };
+                end += 1;
             }
-            k -= same;
-            varint(2 * (k - j) as u64 + 1, &mut ops);
-            varint((k - j) as u64, &mut ops);
-            ops.extend_from_slice(&mid_want[j..k]);
-            i = k;
+            end -= same;
+            varint(2 * to_u64(end - j) + 1, &mut ops);
+            varint(to_u64(end - j), &mut ops);
+            ops.extend_from_slice(&mid_want[j..end]);
+            i = end;
         }
-    } else if !mid_have.is_empty() || !mid_want.is_empty() {
-        varint(2 * mid_have.len() as u64 + 1, &mut ops);
-        varint(mid_want.len() as u64, &mut ops);
+    } else {
+        varint(2 * to_u64(mid_have.len()) + 1, &mut ops);
+        varint(to_u64(mid_want.len()), &mut ops);
         ops.extend_from_slice(mid_want);
     }
-    if s > 0 {
-        varint(2 * s as u64, &mut ops);
+    if suffix > 0 {
+        varint(2 * to_u64(suffix), &mut ops);
     }
     ops
 }
 
+/// What `make_patch` or `diff_patch` was given as `want`, from the same `have` and the patch.
 pub fn apply_patch(have: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
     if !patch.starts_with(PATCH_MAGIC) {
         return Err(Error("not a zippy residual".into()));
     }
     let mut out = Vec::with_capacity(have.len() + 64);
     let mut i = PATCH_MAGIC.len();
-    let mut src = 0usize;
+    let mut src = 0_usize;
     while i < patch.len() {
-        let (tag, ni) = read_varint(patch, i)?;
-        i = ni;
-        let n = (tag >> 1) as usize;
+        let (tag, after_tag) = read_varint(patch, i)?;
+        // the next bytes of `have`, to copy or to skip; None: it has fewer
+        let passed = src.checked_add(to_usize(tag >> 1)).and_then(|end| have.get(src..end));
         if tag & 1 == 1 {
-            let (m, ni) = read_varint(patch, i)?;
-            i = ni;
-            let m = m as usize;
-            if i.checked_add(m).is_none_or(|e| e > patch.len()) || src.checked_add(n).is_none_or(|e| e > have.len()) {
+            let (length, start) = read_varint(patch, after_tag)?;
+            let inserted = start.checked_add(to_usize(length)).and_then(|end| patch.get(start..end));
+            let (Some(skipped), Some(new)) = (passed, inserted) else {
                 return Err(Error("residual runs past its data".into()));
-            }
-            out.extend_from_slice(&patch[i..i + m]);
-            i += m;
-            src += n;
+            };
+            out.extend_from_slice(new);
+            i = start + new.len();
+            src += skipped.len();
         } else {
-            if src.checked_add(n).is_none_or(|e| e > have.len()) {
+            let Some(copied) = passed else {
                 return Err(Error("residual copies past the model's output".into()));
-            }
-            out.extend_from_slice(&have[src..src + n]);
-            src += n;
+            };
+            out.extend_from_slice(copied);
+            i = after_tag;
+            src += copied.len();
         }
     }
     if src != have.len() {
@@ -125,29 +138,31 @@ pub fn apply_patch(have: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Byte pairs the matcher would compare in one pass (the sum over byte
-/// values of count in `a` times count in `b`): two long runs of few
+/// values of count in `old` times count in `new`): two long runs of few
 /// distinct bytes cost billions of steps for a diff nobody needs.
 const DIFF_WORK: u64 = 400_000_000;
 
-fn diff_work(a: &[u8], b: &[u8]) -> u64 {
-    let (mut ca, mut cb) = ([0u64; 256], [0u64; 256]);
-    for &x in a {
-        ca[x as usize] += 1;
+/// The byte pairs one pass over `old` and `new` compares; see `DIFF_WORK`.
+#[expect(clippy::indexing_slicing, reason = "The tables have a place for each of the 256 byte values")]
+fn diff_work(old: &[u8], new: &[u8]) -> u64 {
+    let (mut ca, mut cb) = ([0_u64; 256], [0_u64; 256]);
+    for &x in old {
+        ca[to_usize(x)] += 1;
     }
-    for &x in b {
-        cb[x as usize] += 1;
+    for &x in new {
+        cb[to_usize(x)] += 1;
     }
-    (0..256).map(|i| ca[i] * cb[i]).sum()
+    ca.iter().zip(&cb).map(|(in_old, in_new)| in_old * in_new).sum()
 }
 
-/// diff_patch for one of many pieces of a document: `left` is what the
+/// `diff_patch` for one of many pieces of a document: `left` is what the
 /// document may still spend on real diffs; once it is spent, the linear
 /// patch.
 pub fn diff_patch_within(have: &[u8], want: &[u8], left: &mut u64) -> Vec<u8> {
     if have == want {
         return diff_patch(have, want);
     }
-    let cost = diff_work(have, want).max((have.len() + want.len()) as u64);
+    let cost = diff_work(have, want).max(to_u64(have.len() + want.len()));
     if cost > *left {
         return make_patch(have, want);
     }
@@ -158,28 +173,29 @@ pub fn diff_patch_within(have: &[u8], want: &[u8], left: &mut u64) -> Vec<u8> {
 /// Real diffs of one document's layout, over all its gaps.
 pub const DOC_DIFF_WORK: u64 = 4 * DIFF_WORK;
 
-/// A patch in make_patch's format, from a real diff when both are small.
+/// A patch in `make_patch`'s format, from a real diff when both are small.
+#[expect(clippy::indexing_slicing, reason = "The opcodes name pieces of `want`")]
 pub fn diff_patch(have: &[u8], want: &[u8]) -> Vec<u8> {
     if have == want {
-        let mut p = PATCH_MAGIC.to_vec();
+        let mut out = PATCH_MAGIC.to_vec();
         if !have.is_empty() {
-            varint(2 * have.len() as u64, &mut p);
+            varint(2 * to_u64(have.len()), &mut out);
         }
-        return p;
+        return out;
     }
     if have.len() + want.len() > DIFF_LIMIT || diff_work(have, want) > DIFF_WORK {
         return make_patch(have, want);
     }
-    let Some(found) = crate::difflib::opcodes_within(have, want, 2 * DIFF_WORK) else {
+    let Some(found) = difflib::opcodes_within(have, want, 2 * DIFF_WORK) else {
         return make_patch(have, want);
     };
     let mut ops = PATCH_MAGIC.to_vec();
     for op in found {
-        if op.tag == crate::difflib::Tag::Equal {
-            varint(2 * (op.i2 - op.i1) as u64, &mut ops);
+        if op.tag == Tag::Equal {
+            varint(2 * to_u64(op.i2 - op.i1), &mut ops);
         } else {
-            varint(2 * (op.i2 - op.i1) as u64 + 1, &mut ops);
-            varint((op.j2 - op.j1) as u64, &mut ops);
+            varint(2 * to_u64(op.i2 - op.i1) + 1, &mut ops);
+            varint(to_u64(op.j2 - op.j1), &mut ops);
             ops.extend_from_slice(&want[op.j1..op.j2]);
         }
     }

@@ -117,7 +117,7 @@ impl Cmd {
 
     /// Runs it to the end. stdin is closed unless given: a filter or hook that
     /// reads it must not wait. One that hangs anyway fails the test after
-    /// ZIPPY_TEST_TIMEOUT seconds (600).
+    /// `ZIPPY_TEST_TIMEOUT` seconds (600).
     #[track_caller]
     pub fn run(mut self) -> Output {
         let name = |s: &OsStr| s.to_string_lossy().into_owned();

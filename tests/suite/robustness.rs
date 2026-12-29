@@ -7,7 +7,7 @@
 //!   into a closed pipe, git gc at the same time, an upgrade into another
 //!   folder.
 //!
-//! ZIPPY_DEBUG_FAIL makes a step fail; only a `--features fault-injection`
+//! `ZIPPY_DEBUG_FAIL` makes a step fail; only a `--features fault-injection`
 //! build reads it.
 
 use crate::framework::documents::{Spec, base_entries, structure};
@@ -74,7 +74,7 @@ cases! { zero_runs_in_a_pointer_are_limited:
 #[test]
 fn longest_zip_field_still_reads() {
     let (_scenario, p) = one();
-    let data = odd_zip(&base_entries(DEFLATE), Odd { comment: &[0; 65535], ..Default::default() });
+    let data = odd_zip(&base_entries(DEFLATE), Odd { comment: &vec![0; 65535], ..Default::default() });
     assert!(add_and_check_out(&p, "c.docx", data).contains("comment=(65535)"));
 }
 

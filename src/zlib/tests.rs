@@ -1,4 +1,5 @@
 use super::*;
+use std::ptr;
 
 fn packed(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -17,8 +18,8 @@ fn zlib_ng_is_the_version_pointers_mean() {
 #[test]
 fn settings_zlib_does_not_have_are_errors() {
     for (engine, name) in [(Engine::Zlib, "deflateInit2"), (Engine::Ng, "zng_deflateInit2")] {
-        let e = Deflater::new(engine, 6, 15, 99, 0).err().unwrap();
-        assert_eq!(e.0, format!("{name} failed: -2"));
+        let err = Deflater::new(engine, 6, 15, 99, 0).err().unwrap();
+        assert_eq!(err.0, format!("{name} failed: -2"));
     }
     assert!(Deflater::new(Engine::Ng, 6, 15, 8, 0).unwrap().tune(8, 4, 258, 32).is_err());
 }
@@ -38,11 +39,11 @@ fn a_finished_compressor_takes_nothing_more() {
 #[test]
 fn a_copy_goes_on_alone() {
     for engine in [Engine::Zlib, Engine::Ng] {
-        let mut a = Deflater::new(engine, 6, 15, 8, 0).unwrap();
+        let mut first = Deflater::new(engine, 6, 15, 8, 0).unwrap();
         let mut start = Vec::new();
-        a.compress(b"start ", &mut start).unwrap();
-        let mut b = a.try_clone().unwrap();
-        for (co, rest) in [(&mut a, &b"one"[..]), (&mut b, b"two")] {
+        first.compress(b"start ", &mut start).unwrap();
+        let mut second = first.try_clone().unwrap();
+        for (co, rest) in [(&mut first, &b"one"[..]), (&mut second, b"two")] {
             let mut out = start.clone();
             co.compress(rest, &mut out).unwrap();
             co.flush(Z_FINISH, &mut out).unwrap();
@@ -53,16 +54,16 @@ fn a_copy_goes_on_alone() {
 
 #[test]
 fn unpacking_a_whole_a_cut_and_a_damaged_stream() {
-    let data: Vec<u8> = (0..100_000u32).flat_map(|i| (i * i).to_le_bytes()).collect();
+    let data: Vec<u8> = (0..100_000_u32).flat_map(|i| (i * i).to_le_bytes()).collect();
     let comp = packed(&data);
     assert!(inflate_raw(&comp, 0, usize::MAX).unwrap() == (data.clone(), true), "whatever size was declared");
     let (half, ended) = inflate_raw(&comp[..comp.len() / 2], data.len(), usize::MAX).unwrap();
     assert!(!ended && data.starts_with(&half));
     assert_eq!(inflate_raw(b"", 10, 100).unwrap(), (Vec::new(), false));
-    let e = inflate_raw(b"\x07", 10, 100).unwrap_err();
-    assert_eq!(e.0, "Error -3 while decompressing data: invalid block type");
+    let err = inflate_raw(b"\x07", 10, 100).unwrap_err();
+    assert_eq!(err.0, "Error -3 while decompressing data: invalid block type");
     assert!(inflate_raw(&comp, 0, 1000).unwrap_err().0.contains("far more"));
-    assert_eq!(message(std::ptr::null()), "");
+    assert_eq!(message(ptr::null()), "");
 }
 
 #[test]
@@ -86,8 +87,8 @@ fn block_ends_of_a_stream() {
     seen.extend(copy.feed(&out[4..]).unwrap());
     assert_eq!(seen, ends[..seen.len()]);
     assert!(copy.feed(b"more").unwrap().is_empty() && copy.ended && copy.feed(b"more").unwrap().is_empty());
-    assert!(whole.feed(b"").unwrap().is_empty());
-    assert!(BlockInflater::new(6).unwrap().feed(b"\x07").is_err());
+    assert_eq!(whole.feed(b"").unwrap(), Vec::<u64>::new());
+    BlockInflater::new(6).unwrap().feed(b"\x07").unwrap_err();
     // room for 3 of 6 bytes
     assert_eq!(BlockInflater::new(3).unwrap().feed(&out).unwrap()[..2], [3, 3]);
 

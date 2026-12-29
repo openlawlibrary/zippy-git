@@ -36,15 +36,15 @@ fn unpushed(user: &Client) -> bool {
     user.git(&["branch", "-r", "--contains", "HEAD"]).is_empty()
 }
 
-fn a_side(random: &mut Random) -> Option<Side> {
-    Some(*random.choice(&[Side::Ours, Side::Theirs]))
+fn a_side(random: &mut Random) -> Side {
+    *random.choice(&[Side::Ours, Side::Theirs])
 }
 
 fn push(user: &Client, random: &mut Random) -> String {
     let branch = user.current_branch();
     let first = user.try_push(&[&branch]).ok();
     if !first {
-        user.pull(a_side(random));
+        user.pull(Some(a_side(random)));
         user.push();
     }
     checks::verify(user, &[&branch]);
@@ -115,7 +115,7 @@ fn step(user: &Client, operation: &str, random: &mut Random, step: u64) -> Strin
         }
         "merge" if !others.is_empty() => {
             let other = random.choice(&others);
-            let conflict = user.merge(other, a_side(random));
+            let conflict = user.merge(other, Some(a_side(random)));
             format!("{other}{}", if conflict { " (conflict resolved)" } else { "" })
         }
         "cherry-pick" if !others.is_empty() => {
@@ -138,7 +138,7 @@ fn step(user: &Client, operation: &str, random: &mut Random, step: u64) -> Strin
             }
             format!("onto {other}")
         }
-        "pull" => if user.pull(a_side(random)) { "conflict resolved" } else { "ok" }.into(),
+        "pull" => if user.pull(Some(a_side(random))) { "conflict resolved" } else { "ok" }.into(),
         "push" => push(user, random),
         "sync" => {
             user.run(&["zippy", "sync"]);

@@ -117,7 +117,7 @@ fn convert_refuses_options_and_needs_a_repository() {
     assert!(out.code == 1 && out.stderr().contains("not inside a repository"), "{out}");
 }
 
-/// ZIPPY_FULL_CLEAN=1 cleans everything again, plain documents too.
+/// `ZIPPY_FULL_CLEAN=1` cleans everything again, plain documents too.
 #[test]
 fn full_clean_converts_too() {
     let (_scenario, p) = pushed(Pushed::default());

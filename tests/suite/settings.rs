@@ -36,7 +36,7 @@ fn clean(p: &Client, data: &[u8], env: &[(&str, &str)]) -> (String, String) {
 const HIT: &str = "deduce cache hit";
 const CACHE: &[(&str, &str)] = &[("ZIPPY_CACHE", "1")];
 
-/// ZIPPY_CACHE=1: a part seen before is not searched again, and the pointer is
+/// `ZIPPY_CACHE=1`: a part seen before is not searched again, and the pointer is
 /// the same as without the cache. Entries that were damaged, or say something
 /// else than the truth, are not used.
 #[test]

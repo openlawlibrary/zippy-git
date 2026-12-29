@@ -1,7 +1,7 @@
 //! The clean filter on documents that did not change: when the bytes are the
 //! ones the index's pointer describes, clean returns that pointer instead of
 //! unpacking the document again, as long as the parts would still be split
-//! between git and LFS the same way. ZIPPY_FULL_CLEAN=1 forces the full clean.
+//! between git and LFS the same way. `ZIPPY_FULL_CLEAN=1` forces the full clean.
 
 use crate::framework::*;
 

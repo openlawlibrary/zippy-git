@@ -36,10 +36,10 @@ fn check_out_all(p: &Client, env: &[(&str, &str)]) -> Output {
 }
 
 /// Without any setting the filter answers "delayed": it rebuilds on its
-/// threads, and git collects later. With ZIPPY_JOBS=1 it never does.
+/// threads, and git collects later. With `ZIPPY_JOBS=1` it never does.
 #[test]
 fn rebuilt_in_parallel_by_default() {
-    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+    if std::thread::available_parallelism().map_or(1, std::num::NonZero::get) < 2 {
         println!("not tested: with one CPU the default is one document after another");
         return;
     }

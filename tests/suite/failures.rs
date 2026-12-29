@@ -151,7 +151,7 @@ fn git_lfs_cannot_read_the_configuration_for_a_moment() {
     assert_eq!(std::fs::read_to_string(count).unwrap().lines().count(), 3);
 }
 
-/// GIT_LFS_SKIP_SMUDGE makes git-lfs answer with its pointer: said in the
+/// `GIT_LFS_SKIP_SMUDGE` makes git-lfs answer with its pointer: said in the
 /// report. An image in the local store that was damaged is not used.
 #[test]
 fn images_that_cannot_be_used() {
@@ -370,7 +370,7 @@ fn set_folder_time(path: &std::path::Path, time: std::time::SystemTime) {
     f.set_modified(time).unwrap();
 }
 
-/// Documents above ZIPPY_DELAY_MIN are rebuilt in the background, smaller ones
+/// Documents above `ZIPPY_DELAY_MIN` are rebuilt in the background, smaller ones
 /// at once; both come back.
 #[test]
 fn documents_below_the_delay_limit() {

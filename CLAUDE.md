@@ -35,12 +35,22 @@ Before every commit, both without a complaint:
 
 ```bash
 cargo fmt --check                          # layout: rustfmt.toml, lines up to 120
-cargo clippy --all-targets -- -D warnings  # code quality; also on Windows when cfg(windows) code changed
+cargo clippy --all-targets --features fault-injection -- -D warnings
 ```
 
-CI (`.github/workflows/ci.yml`) runs both, the suite on Linux and Windows, and coverage. Its Rust version is fixed there; raise it by hand.
+Run clippy on Windows too when code for Windows changed, and once without `--features fault-injection` when `debug_fail` did.
 
-A warning that is wrong gets an `#[allow(...)]` on that one statement, with the reason.
+CI (`.github/workflows/ci.yml`) runs both, the suite on Linux and Windows, and coverage. Its Rust version is fixed there; raise it by hand. It also builds with the oldest version that `Cargo.toml` names (`rust-version`), so a newer library function fails there.
+
+All of clippy's rules are on. The few that are off for the whole program are listed in `src/main.rs`, each with its reason. Elsewhere:
+
+- A warning that is wrong gets `#[expect(clippy::<rule>, reason = "...")]` on that one function. `expect` complains itself once it is no longer needed; `allow` does not.
+- No `unwrap()`. `expect("...")` only where it cannot fail, and the text says why.
+- Every `unsafe` block says in a `// SAFETY:` comment why it is sound.
+- Every item has a doc comment, private ones too.
+- Numbers change type through `src/num.rs`, not with `as`.
+
+The test suite has the `pedantic` rules on; its exceptions are in `tests/suite/main.rs`.
 
 The tests are described in `tests/README.md`. They run the finished program. Unit tests, for what git cannot reach, are in `src/<module>/tests.rs`, apart from the code so that coverage counts only the program.
 

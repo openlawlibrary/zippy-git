@@ -1,4 +1,7 @@
 use super::*;
+use std::env;
+use std::fs;
+use std::process;
 
 #[test]
 fn sha1_matches_known_digests() {
@@ -24,17 +27,25 @@ fn a_url_is_shown_without_its_login() {
 /// when this repository has it.
 #[test]
 fn containers_are_merged_by_what_is_missing() {
-    let dir = std::env::temp_dir().join(format!("zippy-merge-{}", std::process::id()));
+    let dir = env::temp_dir().join(format!("zippy-merge-{}", process::id()));
     let repo = Repository::init_bare(&dir).unwrap();
     let tree = |entries: &[(&str, Oid)]| {
-        let mut b = repo.treebuilder(None).unwrap();
-        entries.iter().for_each(|(name, id)| drop(b.insert(name, *id, MODE_TREE).unwrap()));
-        b.write().unwrap()
+        let mut builder = repo.treebuilder(None).unwrap();
+        for (name, id) in entries {
+            builder.insert(name, *id, MODE_TREE).unwrap();
+        }
+        builder.write().unwrap()
     };
     // parts trees that begin alike, so that their folders are shared
     let mut parts: Vec<String> = (0..2000).map(|i| tree(&[(&format!("p{i}"), tree(&[]))]).to_string()).collect();
     parts.sort();
-    let pair = parts.windows(2).position(|w| w[0][..2] == w[1][..2] && w[0][2..4] != w[1][2..4]).unwrap();
+    let pair = parts
+        .iter()
+        .zip(&parts[1..])
+        .position(|(one, two)| {
+            one.as_bytes()[..2] == two.as_bytes()[..2] && one.as_bytes()[2..4] != two.as_bytes()[2..4]
+        })
+        .unwrap();
     let container = |names: &[String]| {
         let id = with_trees(&repo, None, names).unwrap().unwrap();
         repo.find_tree(id).unwrap()
@@ -48,7 +59,7 @@ fn containers_are_merged_by_what_is_missing() {
     let blob = repo.blob(b"text").unwrap().to_string();
     assert!(hold(&repo, &[blob]).unwrap_err().0.contains("is not a parts tree"));
     assert!(hold(&repo, &["1".repeat(40)]).unwrap_err().0.contains("is not in this repository"));
-    std::fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A remote is a name, a URL or a path: each gets a ref name git accepts.
@@ -62,4 +73,23 @@ fn every_remote_has_a_tracking_ref() {
             "{remote}: {name}"
         );
     }
+}
+
+/// A name in refs/zippy/staged that is no object id is passed over.
+#[test]
+fn a_damaged_staged_ref_is_read() {
+    let dir = env::temp_dir().join(format!("zippy-staged-{}", process::id()));
+    let repo = Repository::init_bare(&dir).unwrap();
+    let within = |name: &str, id: Oid| {
+        let mut builder = repo.treebuilder(None).unwrap();
+        builder.insert(name, id, MODE_TREE).unwrap();
+        builder.write().unwrap()
+    };
+    let empty = repo.treebuilder(None).unwrap().write().unwrap();
+    let root = repo.find_tree(within("ab", within("cd", within("x", empty)))).unwrap();
+    let sig = signature(&repo).unwrap();
+    repo.commit(Some(STAGED), &sig, &sig, "damaged", &root, &[]).unwrap();
+    assert!(staged_entries(&repo).unwrap().is_empty());
+    drop(root);
+    fs::remove_dir_all(&dir).unwrap();
 }

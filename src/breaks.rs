@@ -1,17 +1,21 @@
 //! Reproduce deflate streams whose block boundaries are not
-//! zlib's (Z_BLOCK at recorded offsets), read empty blocks, and fit breaks.
+//! zlib's (`Z_BLOCK` at recorded offsets), read empty blocks, and fit breaks.
 
+use crate::num::{to_u64, to_usize};
 use crate::profiles::{STREAM_CHUNK, Sink};
-use crate::util::{Error, Result};
+use crate::util::{self, Error, Result};
 use crate::zlib::{BlockInflater, Deflater, Engine, Z_BLOCK, Z_FINISH, scan_boundaries};
+use std::collections::BTreeSet;
+use std::collections::HashSet;
+use std::iter;
 
 /// Distinct interior block boundaries, in order of appearance.
 pub fn block_ends(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for o in scan_boundaries(comp, usize_)? {
-        if 0 < o && o < usize_ && seen.insert(o) {
-            out.push(o);
+    for offset in scan_boundaries(comp, usize_)? {
+        if 0 < offset && offset < usize_ && seen.insert(offset) {
+            out.push(offset);
         }
     }
     Ok(out)
@@ -21,14 +25,20 @@ pub fn block_ends(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
 /// excluding the one at the very end), from one scan.
 pub fn empty_blocks(comp: &[u8], usize_: u64) -> Result<(bool, Vec<u64>)> {
     let offs = scan_boundaries(comp, usize_)?;
-    let mut dups: Vec<u64> = (1..offs.len()).filter(|&i| offs[i] == offs[i - 1]).map(|i| offs[i]).collect();
+    let mut dups: Vec<u64> = offs
+        .iter()
+        .zip(offs.iter().skip(1))
+        .filter(|(before, offset)| before == offset)
+        .map(|(_, &offset)| offset)
+        .collect();
     dups.sort_unstable();
     dups.dedup();
     let any = !dups.is_empty();
-    Ok((any, dups.into_iter().filter(|&o| o != usize_).collect()))
+    Ok((any, dups.into_iter().filter(|&offset| offset != usize_).collect()))
 }
 
-/// Raw deflate with a block forced to end at each offset in `breaks`.
+/// Raw deflate with a block forced to end at each offset in `brks`.
+#[expect(clippy::indexing_slicing, reason = "Each offset is checked against the one before it and the data's end")]
 pub fn stream_with_breaks(
     data: &[u8],
     brks: &[u64],
@@ -39,13 +49,13 @@ pub fn stream_with_breaks(
 ) -> Result<bool> {
     let mut co = Deflater::new(Engine::Zlib, level, 15, memlevel, strategy)?;
     let mut buf = Vec::with_capacity(STREAM_CHUNK);
-    let n = data.len() as u64;
-    let mut prev = 0u64;
-    for off in brks.iter().copied().chain(std::iter::once(n)) {
+    let n = to_u64(data.len());
+    let mut prev = 0_u64;
+    for off in brks.iter().copied().chain(iter::once(n)) {
         if off < prev || off > n {
             return Err(Error(format!("block break {off} out of order or past end of data")));
         }
-        for piece in data[prev as usize..off as usize].chunks(STREAM_CHUNK) {
+        for piece in data[to_usize(prev)..to_usize(off)].chunks(STREAM_CHUNK) {
             buf.clear();
             co.compress(piece, &mut buf)?;
             if !buf.is_empty() && !sink(&buf) {
@@ -66,13 +76,15 @@ pub fn stream_with_breaks(
     Ok(buf.is_empty() || sink(&buf))
 }
 
-fn differs(target: &[u8], at: usize, c: &[u8]) -> bool {
-    let end = (at + c.len()).min(target.len());
-    target[at.min(end)..end] != *c
+/// Whether `bytes` are not what `target` holds from `at` on; also when `target` ends before them.
+#[expect(clippy::indexing_slicing, reason = "Both ends are limited to the length of `target`")]
+fn differs(target: &[u8], at: usize, bytes: &[u8]) -> bool {
+    let end = (at + bytes.len()).min(target.len());
+    target[at.min(end)..end] != *bytes
 }
 
 /// The minimal set of forced breaks that reproduces `target`, or None when
-/// this profile cannot produce it (fit_breaks). Each round confirms one
+/// this profile cannot produce it (`fit_breaks`). Each round confirms one
 /// break or rejects the profile.
 pub fn fit_breaks(
     data: &[u8],
@@ -82,11 +94,16 @@ pub fn fit_breaks(
     memlevel: i32,
     strategy: i32,
 ) -> Result<Option<Vec<u64>>> {
-    fit_within(data, target, usize_, (level, memlevel, strategy), crate::util::fit_budget(data.len()))
+    fit_within(data, target, usize_, (level, memlevel, strategy), util::fit_budget(data.len()))
 }
 
 /// `work`: the bytes all rounds together may compress. A round can compress
 /// megabytes before zlib writes a byte to compare.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Positions in `data` are limited to its length; the others are earlier lengths of buffers that only grow, \
+              and `target` is as long as the output so far plus `new` where it is cut"
+)]
 fn fit_within(
     data: &[u8],
     target: &[u8],
@@ -94,20 +111,17 @@ fn fit_within(
     (level, memlevel, strategy): (i32, i32, i32),
     mut work: u64,
 ) -> Result<Option<Vec<u64>>> {
-    let want = match block_ends(target, usize_) {
-        Ok(w) => w,
-        Err(_) => return Ok(None),
-    };
+    let Ok(want) = block_ends(target, usize_) else { return Ok(None) };
     // one round per block end: a stream cut into very many blocks is left to the later tiers
-    if want.len() > crate::util::MAX_FIT_POINTS {
+    if want.len() > util::MAX_FIT_POINTS {
         return Ok(None);
     }
     let n = data.len();
     let mut brks: Vec<u64> = Vec::new();
     let mut snap = Deflater::new(Engine::Zlib, level, 15, memlevel, strategy)?;
-    let mut snap_in = 0usize;
-    let mut snap_len = 0usize;
-    let mut parked = BlockInflater::new(usize_ as usize)?;
+    let mut snap_in = 0_usize;
+    let mut snap_len = 0_usize;
+    let mut parked = BlockInflater::new(to_usize(usize_))?;
     // each round takes at least one block end off the list, and none is left at the end
     loop {
         let mut co = snap.try_clone()?;
@@ -117,10 +131,10 @@ fn fit_within(
         let mut diverged = false;
         while pos < n && !diverged {
             let before = new.len();
-            if work < STREAM_CHUNK as u64 {
+            if work < to_u64(STREAM_CHUNK) {
                 return Ok(None);
             }
-            work -= STREAM_CHUNK as u64;
+            work -= to_u64(STREAM_CHUNK);
             co.compress(&data[pos..(pos + STREAM_CHUNK).min(n)], &mut new)?;
             pos = (pos + STREAM_CHUNK).min(n);
             if new.len() > before {
@@ -134,28 +148,27 @@ fn fit_within(
                 return Ok(Some(brks));
             }
         }
-        let w: Vec<u64> = want.iter().copied().filter(|&w| w > snap_in as u64).collect();
+        let ahead: Vec<u64> = want.iter().copied().filter(|&offset| offset > to_u64(snap_in)).collect();
         let mut probe = parked.copy()?;
-        let mut seen = std::collections::BTreeSet::new();
-        let mut fed = 0usize;
-        let mut h: Vec<u64>;
-        let mut k;
+        let mut seen = BTreeSet::new();
+        let mut fed = 0_usize;
+        let mut reached: Vec<u64>;
+        let mut matching;
         loop {
-            seen.extend(probe.feed(&new[fed..])?.into_iter().filter(|&o| (snap_in as u64) < o && o < usize_));
+            seen.extend(
+                probe.feed(&new[fed..])?.into_iter().filter(|&offset| to_u64(snap_in) < offset && offset < usize_),
+            );
             fed = new.len();
-            h = seen.iter().copied().collect();
-            k = 0;
-            while k < w.len() && k < h.len() && w[k] == h[k] {
-                k += 1;
-            }
-            if k < h.len() || finished {
+            reached = seen.iter().copied().collect();
+            matching = ahead.iter().zip(&reached).take_while(|(theirs, ours)| theirs == ours).count();
+            if matching < reached.len() || finished {
                 break;
             }
             if pos < n {
-                if work < STREAM_CHUNK as u64 {
+                if work < to_u64(STREAM_CHUNK) {
                     return Ok(None);
                 }
-                work -= STREAM_CHUNK as u64;
+                work -= to_u64(STREAM_CHUNK);
                 co.compress(&data[pos..(pos + STREAM_CHUNK).min(n)], &mut new)?;
                 pos = (pos + STREAM_CHUNK).min(n);
             } else {
@@ -164,25 +177,25 @@ fn fit_within(
             }
         }
         drop(probe);
-        if k >= w.len() {
+        let Some(&theirs) = ahead.get(matching) else {
             return Ok(None); // zlib ends a block the original does not
-        }
-        if k < h.len() && h[k] < w[k] {
+        };
+        if reached.get(matching).is_some_and(|&ours| ours < theirs) {
             return Ok(None); // zlib ends a block sooner than the original
         }
-        let nxt = w[k] as usize;
-        let mut co = snap.try_clone()?;
+        let nxt = to_usize(theirs);
+        let mut forced = snap.try_clone()?;
         let mut piece = Vec::new();
         for i in (snap_in..nxt).step_by(STREAM_CHUNK) {
-            co.compress(&data[i..(i + STREAM_CHUNK).min(nxt)], &mut piece)?;
+            forced.compress(&data[i..(i + STREAM_CHUNK).min(nxt)], &mut piece)?;
         }
-        co.flush(Z_BLOCK, &mut piece)?;
+        forced.flush(Z_BLOCK, &mut piece)?;
         if differs(target, snap_len, &piece) {
             return Ok(None);
         }
-        brks.push(nxt as u64);
+        brks.push(to_u64(nxt));
         parked.feed(&piece)?;
-        snap = co;
+        snap = forced;
         snap_in = nxt;
         snap_len += piece.len();
     }

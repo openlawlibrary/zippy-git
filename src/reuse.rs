@@ -5,13 +5,19 @@
 //! Reading less matters most with several threads: libgit2 takes one lock
 //! for the whole process each time it reads from a pack.
 
+use crate::util;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::mem;
 use std::sync::{Arc, Mutex};
 
 use git2::Oid;
 
 use crate::profiles::Profile;
+
+/// The bytes of a part, shared by whoever uses them. They arrive in a `Vec`,
+/// and an `Arc<[u8]>` would copy each part once more.
+type Bytes = Arc<Vec<u8>>;
 
 /// Each of the two caches holds at most this much.
 const MAX_BYTES: usize = 32 << 20;
@@ -22,72 +28,84 @@ const MAX_PART: usize = 256 << 10;
 /// `old` held is dropped. An entry found in `old` moves to `new`, so what is
 /// asked for often stays.
 struct Recent<K> {
-    new: HashMap<K, Arc<Vec<u8>>>,
-    old: HashMap<K, Arc<Vec<u8>>>,
+    /// what was put in or asked for lately
+    new: HashMap<K, Bytes>,
+    /// what was `new` before; dropped at the next change unless asked for
+    old: HashMap<K, Bytes>,
     /// bytes in `new`
     bytes: usize,
 }
 
 impl<K: Eq + Hash> Recent<K> {
+    /// An empty cache.
     fn new() -> Self {
         Recent { new: HashMap::new(), old: HashMap::new(), bytes: 0 }
     }
 
-    fn get(&mut self, k: &K) -> Option<Arc<Vec<u8>>> {
-        if let Some(v) = self.new.get(k) {
-            return Some(Arc::clone(v));
+    /// The bytes kept for `key`, which count as recent again.
+    fn get(&mut self, key: &K) -> Option<Bytes> {
+        if let Some(bytes) = self.new.get(key) {
+            return Some(Arc::clone(bytes));
         }
-        let (k, v) = self.old.remove_entry(k)?;
-        self.put(k, Arc::clone(&v));
-        Some(v)
+        let (kept_key, bytes) = self.old.remove_entry(key)?;
+        self.put(kept_key, Arc::clone(&bytes));
+        Some(bytes)
     }
 
-    fn put(&mut self, k: K, v: Arc<Vec<u8>>) {
+    /// Keep `bytes` for `key`, and drop the oldest entries when there is no room.
+    fn put(&mut self, key: K, bytes: Bytes) {
         // what the map itself needs per entry counts too: a part can be empty
-        let size = |v: &Vec<u8>| v.len() + 128;
-        if self.bytes + size(&v) > MAX_BYTES / 2 {
-            self.old = std::mem::take(&mut self.new);
+        let size = |part: &Vec<u8>| part.len() + 128;
+        if self.bytes + size(&bytes) > MAX_BYTES / 2 {
+            self.old = mem::take(&mut self.new);
             self.bytes = 0;
         }
-        self.bytes += size(&v);
-        if let Some(before) = self.new.insert(k, v) {
+        self.bytes += size(&bytes);
+        if let Some(before) = self.new.insert(key, bytes) {
             self.bytes -= size(&before);
         }
     }
 }
 
+/// A cache for all threads, made when the first entry is put in.
 type Shared<K> = Mutex<Option<Recent<K>>>;
+/// Contents of blobs, by the id of the blob.
 static BLOBS: Shared<Oid> = Mutex::new(None);
+/// Compressed streams, by the blob with the plain bytes and the compressor.
 static STREAMS: Shared<(Oid, Profile)> = Mutex::new(None);
 
-fn get<K: Eq + Hash>(cache: &Shared<K>, k: &K) -> Option<Arc<Vec<u8>>> {
-    cache.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.get(k)
+/// The bytes `cache` has for `key`.
+fn get<K: Eq + Hash>(cache: &Shared<K>, key: &K) -> Option<Bytes> {
+    util::lock(cache).as_mut()?.get(key)
 }
 
-fn put<K: Eq + Hash>(cache: &Shared<K>, k: K, v: &Arc<Vec<u8>>) {
-    if v.len() <= MAX_PART {
-        cache.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Recent::new).put(k, Arc::clone(v));
+/// Keep `bytes` in `cache`, unless they are too many to be worth it.
+fn put<K: Eq + Hash>(cache: &Shared<K>, key: K, bytes: &Bytes) {
+    if bytes.len() <= MAX_PART {
+        util::lock(cache).get_or_insert_with(Recent::new).put(key, Arc::clone(bytes));
     }
 }
 
 /// The content of a blob read earlier in this command.
-pub fn blob(id: Oid) -> Option<Arc<Vec<u8>>> {
+pub fn blob(id: Oid) -> Option<Bytes> {
     get(&BLOBS, &id)
 }
 
-pub fn keep_blob(id: Oid, data: &Arc<Vec<u8>>) {
+/// Keep the content of a blob for the documents that follow.
+pub fn keep_blob(id: Oid, data: &Bytes) {
     put(&BLOBS, id, data);
 }
 
 /// What `make` returns for this blob and compressor: the plain stream, with
 /// no flush points or breaks of its own.
-pub fn stream<E>(id: Oid, p: &Profile, make: impl FnOnce() -> Result<Vec<u8>, E>) -> Result<Arc<Vec<u8>>, E> {
-    if let Some(v) = get(&STREAMS, &(id, *p)) {
-        return Ok(v);
+#[expect(clippy::impl_trait_in_params, reason = "A caller may have to name E, and cannot name a closure's type")]
+pub fn stream<E>(id: Oid, profile: &Profile, make: impl FnOnce() -> Result<Vec<u8>, E>) -> Result<Bytes, E> {
+    if let Some(bytes) = get(&STREAMS, &(id, *profile)) {
+        return Ok(bytes);
     }
-    let v = Arc::new(make()?);
-    put(&STREAMS, (id, *p), &v);
-    Ok(v)
+    let bytes = Arc::new(make()?);
+    put(&STREAMS, (id, *profile), &bytes);
+    Ok(bytes)
 }
 
 #[cfg(test)]

@@ -1,6 +1,14 @@
 //! The test suite: it runs `git` and `git zippy` the way people do and checks
 //! what comes out. See tests/README.md.
 
+#![warn(clippy::pedantic)]
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "Sizes in tests are small")]
+#![allow(clippy::cast_lossless, reason = "Some C types have another size on Windows, where `into` does nothing")]
+#![allow(clippy::needless_pass_by_value, reason = "A test describes its documents in the call")]
+#![allow(clippy::maybe_infinite_iter, reason = "A search for a free name ends")]
+#![allow(clippy::format_collect, clippy::needless_for_each, reason = "Shorter, and speed does not matter here")]
+#![allow(clippy::manual_assert_eq, reason = "assert_eq! would print whole documents")]
+
 /// One test per line for a function with arguments:
 ///
 ///     cases! { round_trip: docx => ("docx"), odt => ("odt") }
@@ -10,7 +18,7 @@
 macro_rules! cases {
     ($(#$all:tt)? $f:ident: $($(#[$own:meta])* $name:ident => ($($arg:expr),* $(,)?)),+ $(,)?) => {
         mod $f {
-            #[allow(unused_imports)]
+            #[allow(unused_imports, reason = "Not every case names something from outside")]
             use super::*;
             cases!(@each [$(#$all)?] $f $([$(#[$own])*] $name ($($arg),*);)+);
         }

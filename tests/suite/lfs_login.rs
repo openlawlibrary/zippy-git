@@ -63,7 +63,7 @@ fn missing_login_is_asked_for_once_and_explained(jobs: &str) {
     checks::no_crash(&out);
     let said = out.stderr();
     // git-lfs writes one log file per failed smudge
-    let failures = std::fs::read_dir(r.path.join(".git/lfs/logs")).map_or(0, |d| d.count());
+    let failures = std::fs::read_dir(r.path.join(".git/lfs/logs")).map_or(0, Iterator::count);
     assert_eq!(failures, 1, "{said}");
     assert!(server.served.lock().unwrap().is_empty());
     for path in &all.paths {

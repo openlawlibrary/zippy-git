@@ -1,4 +1,5 @@
 use super::*;
+use crate::util;
 
 /// Two entries of 4 bytes, "head" before each and "tail" after them.
 const WRITTEN: &[u8] = b"headAAAAheadBBBBtail";
@@ -7,7 +8,7 @@ const REGIONS: [(usize, usize); 2] = [(4, 4), (12, 4)];
 #[track_caller]
 fn rebuilt(original: &[u8], regions: &[(usize, usize)]) -> Vec<u8> {
     let patch = make_layout(original, regions, WRITTEN, &REGIONS).unwrap();
-    assert!(apply_layout(WRITTEN, &REGIONS, &patch).unwrap() == original);
+    assert_eq!(apply_layout(WRITTEN, &REGIONS, &patch).unwrap(), original);
     patch
 }
 
@@ -23,7 +24,7 @@ fn a_layout_patch_rebuilds_the_original() {
 #[test]
 fn entries_that_share_bytes_have_no_layout() {
     for regions in [[(4, 6), (8, 4)], [(4, 4), (18, 4)]] {
-        assert!(make_layout(WRITTEN, &regions, WRITTEN, &REGIONS).is_err());
+        make_layout(WRITTEN, &regions, WRITTEN, &REGIONS).unwrap_err();
     }
 }
 
@@ -49,11 +50,11 @@ fn damaged_layout_patches_are_errors() {
 #[test]
 fn an_archive_past_the_zip_limits_is_not_written() {
     let one = |size: u64| write_archive(&[Entry::default()], &mut |_, _| Ok((Cow::Borrowed(b""), 0, size)), b"", None);
-    assert!(one(0xFFFF_FFFE).is_ok());
+    one(0xFFFF_FFFE).unwrap();
     assert!(one(0xFFFF_FFFF).unwrap_err().0.contains("zip64"));
     let many = vec![Entry::default(); 0xFFFF];
     let mut part = |_: usize, _: &Entry| Ok::<Part, Error>((Cow::Borrowed(&b""[..]), 0, 0));
-    assert!(write_archive(&many[1..], &mut part, b"", None).is_ok());
+    write_archive(&many[1..], &mut part, b"", None).unwrap();
     assert!(write_archive(&many, &mut part, b"", None).unwrap_err().0.contains("zip64"));
 }
 
@@ -94,8 +95,8 @@ fn names_git_checks_are_not_part_paths() {
 
 #[test]
 fn deep_names_are_not_part_paths() {
-    let ok = vec!["a"; crate::util::MAX_NAME_DEPTH].join("/");
-    let deep = vec!["a"; crate::util::MAX_NAME_DEPTH + 1].join("/");
+    let ok = vec!["a"; util::MAX_NAME_DEPTH].join("/");
+    let deep = vec!["a"; util::MAX_NAME_DEPTH + 1].join("/");
     assert!(safe_name(&ok));
     assert!(!safe_name(&deep));
     assert!(!safe_name(&"a/".repeat(30_000)));

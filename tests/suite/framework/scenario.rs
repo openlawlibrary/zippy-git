@@ -138,7 +138,7 @@ impl Scenario {
     }
 
     /// The global configuration of a computer without zippy, for
-    /// GIT_CONFIG_GLOBAL.
+    /// `GIT_CONFIG_GLOBAL`.
     pub fn config_without_zippy(&self) -> String {
         let path = self.dir.join("no-zippy.gitconfig");
         std::fs::write(&path, "[user]\n\tname = Test\n\temail = test@example.invalid\n").unwrap();

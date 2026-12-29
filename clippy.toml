@@ -1,0 +1,5 @@
+# Tests stop at the first surprise: that is what they are for.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

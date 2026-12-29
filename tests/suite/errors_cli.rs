@@ -73,7 +73,7 @@ cases! { needs_a_repository:
 fn works_anywhere(args: &[&str]) {
     let (_dir, nowhere) = outside();
     let out = git_zippy(&nowhere, args).check();
-    assert!(!out.stdout().trim().is_empty());
+    assert_ne!(out.stdout().trim(), "");
 }
 
 cases! { works_anywhere: env => (&["env"]), version => (&["version"]) }
