@@ -94,8 +94,7 @@ class Download(unittest.TestCase):
 
     def test_licences_name_every_c_library_and_the_lgpl(self):
         text = (self.unpacked / "THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
-        for wanted in ("libgit2, compiled in", "zlib, compiled in", "zlib-ng, compiled in", "bzip2, compiled in",
-                       "liblzma (XZ Utils), compiled in", "preflate-rs", "(LGPL-3.0-or-later)",
+        for wanted in ("libgit2, compiled in", "zlib, compiled in", "zlib-ng, compiled in", "preflate-rs", "(LGPL-3.0-or-later)",
                        "GNU LESSER GENERAL PUBLIC LICENSE", "GNU GENERAL PUBLIC LICENSE", "LINKING EXCEPTION"):
             self.assertIn(wanted, text)
 

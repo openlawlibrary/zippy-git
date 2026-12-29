@@ -52,10 +52,6 @@ libz-ng-sys = "=1.1.23"
 preflate-rs = "=0.7.6"
 sha2 = "0.10"
 base64 = "0.22"
-# static: codec output is part of what a pointer promises, so never the
-# build machine's libbz2 / liblzma.
-bzip2-sys = { version = "0.1.13", features = ["static"] }
-lzma-sys = { version = "0.1.20", features = ["static"] }
 libc = "0.2"
 
 # No `panic = "abort"`: one document's panic must fail only that document

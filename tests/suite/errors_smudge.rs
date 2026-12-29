@@ -277,12 +277,6 @@ fn pointer_that_cannot_be_rebuilt() {
     let text = String::from_utf8(p.index_blob("deduced.docx")).unwrap();
     let model = text.split_whitespace().find(|w| w.starts_with("deflate=")).unwrap();
     refuses("deduced.docx", &format!(" {model}"), "", "nothing says how it was compressed");
-    // a bzip2 part without the settings that wrote it
-    p.write("bzip2.docx", documents::structure("bzip2").0);
-    p.run(&["add", "bzip2.docx"]);
-    let text = String::from_utf8(p.index_blob("bzip2.docx")).unwrap();
-    let codec = text.split_whitespace().find(|w| w.starts_with("codec=")).unwrap();
-    refuses("bzip2.docx", &format!(" {codec}"), "", "Unsupported method 12");
     // a part preflate describes: by another version of it, and damaged
     p.write("fallback.docx", p.read("deduced.docx"));
     p.cmd(&["add", "fallback.docx"]).env("ZIPPY_DEDUCE", "0").run().check();

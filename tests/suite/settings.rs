@@ -3,7 +3,7 @@
 //! changes a document, and the cache does not change a pointer either.
 
 use crate::framework::documents::{base_entries, structure};
-use crate::framework::zip::{BZIP2, DEFLATE, DEFLATED, Deflate, Entry, bzip2, raw_zip};
+use crate::framework::zip::{DEFLATE, DEFLATED, Deflate, Entry, raw_zip};
 use crate::framework::*;
 use crate::robustness::add_and_check_out;
 
@@ -88,7 +88,7 @@ fn documents_come_back_with(name: &str, value: &str, pointer_has: &str) {
     let (_scenario, p) = empty();
     p.set_env("ZIPPY_LOG", "info");
     p.set_env(name, value);
-    let documents = [searched(), unexplained(), structure("bzip2").0, structure("not_a_zip").0];
+    let documents = [searched(), unexplained(), structure("not_a_zip").0];
     let mut pointers = String::new();
     for (i, data) in documents.into_iter().enumerate() {
         pointers += &add_and_check_out(&p, &format!("d{i}.docx"), data);
@@ -145,17 +145,6 @@ fn what_goes_to_lfs() {
     }
     p.push();
     checks::fresh_clone(&scenario);
-}
-
-/// One document has 32 MiB of bzip2 parts searched; the next part gets the
-/// first guess and a patch.
-#[test]
-fn bzip2_parts_past_the_search_budget() {
-    let (_scenario, p) = empty();
-    let large = vec![b'x'; 33 << 20];
-    let parts = [Entry::new("a.bin", 0, BZIP2, bzip2(&large), &large)];
-    let pointer = add_and_check_out(&p, "d.docx", raw_zip(&parts));
-    assert!(pointer.contains(" codec=bzip2-") && pointer.contains(" residual=1"), "{pointer}");
 }
 
 /// lfs.storage names another folder, from the repository's git folder or

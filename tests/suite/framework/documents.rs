@@ -431,7 +431,6 @@ pub fn odd_names() -> Vec<Entry> {
 ///   residual  a part rebuilt from its closest model plus a patch
 ///   layout    bytes the ENTRY lines cannot describe (ARCHIVE layout=1)
 ///   part      a part kept under .zippy/part/<n>: its name is no path
-///   codec     a bzip2 or LZMA part rebuilt from a deduced model
 ///   opaque    a part that cannot be unpacked, kept as stored
 ///   original  the whole document at .zippy/original: not a readable zip
 pub fn structure(name: &str) -> (Vec<u8>, &'static str) {
@@ -461,8 +460,6 @@ pub fn structure(name: &str) -> (Vec<u8>, &'static str) {
         "zip64_data_descriptors" => {
             (written(Writer { zip64: true, descriptors: true, ..Default::default() }, &[]), "layout")
         }
-        "lzma" => (base_zip(&[], zip::LZMA, b""), "codec"),
-        "bzip2" => (base_zip(&[], zip::BZIP2, b""), "codec"),
         "encrypted_entry" => {
             let mut all = base_entries(DEFLATE);
             all[2].flags = 1;
@@ -494,7 +491,7 @@ pub fn structure(name: &str) -> (Vec<u8>, &'static str) {
 }
 
 /// Every name `structure` knows.
-pub const STRUCTURES: [&str; 30] = [
+pub const STRUCTURES: [&str; 28] = [
     "archive_comment",
     "data_descriptors",
     "directory_entries",
@@ -509,8 +506,6 @@ pub const STRUCTURES: [&str; 30] = [
     "unknown_sync_flushes",
     "zip64",
     "zip64_data_descriptors",
-    "lzma",
-    "bzip2",
     "encrypted_entry",
     "unknown_method",
     "truncated_deflate",

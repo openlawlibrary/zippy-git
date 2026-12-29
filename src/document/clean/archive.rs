@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::compression::{othermethods, zlib};
+use crate::compression::zlib;
 use crate::document::pointer::{self, Entry, Policy};
 use crate::document::ziplayout::{self, METHOD_DEFLATE, METHOD_STORE, SIG_CFH, SIG_DD, SIG_EOCD, SIG_LFH};
 use crate::num::{to_u64, to_usize};
@@ -337,9 +337,6 @@ fn unpack_one<'doc>(it: &Item<'doc>, left: u64) -> Option<Result<Cow<'doc, [u8]>
         return Some(Err(over()));
     }
     let limit = to_usize(it.usize_).saturating_add(zlib::UNPACK_SLACK).min(to_usize(left));
-    if othermethods::is_other(it.method) && it.usize_ > util::MAX_CODEC_SEARCH_BYTES {
-        return Some(Err(Error("it is too large to search for its bzip2 or LZMA settings".into())));
-    }
     Some(match it.method {
         METHOD_STORE => Ok(Cow::Borrowed(it.comp)),
         METHOD_DEFLATE if it.comp.is_empty() => Ok(Cow::Owned(Vec::new())),
@@ -348,7 +345,6 @@ fn unpack_one<'doc>(it: &Item<'doc>, left: u64) -> Option<Result<Cow<'doc, [u8]>
             Ok((_, false)) => Err(Error("its deflate stream is cut short".into())),
             Err(err) => Err(err),
         },
-        method if othermethods::is_other(method) => othermethods::decompress(method, it.comp, limit).map(Cow::Owned),
         method => Err(Error(format!("it uses compression method {method}"))),
     })
 }

@@ -59,7 +59,7 @@ The tests are described in `tests/README.md`. They run the finished program. Uni
 - Run it a second time with `ZIPPY_TEST_AUTOCRLF=true`. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
 - Cover every change with a test, and see that test fail without the change.
 
-Last full results (2026-12-29): Linux 602 passed, with `core.autocrlf` false and true; Windows 573, with true (29 tests need Linux); unit tests 98 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
+Last full results (2026-12-29): Linux 605 passed, with `core.autocrlf` false and true; Windows 575, with true (30 tests need Linux); unit tests 92 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
 
 ## 3. Rules that must hold
 
@@ -78,6 +78,7 @@ Last full results (2026-12-29): Linux 602 passed, with `core.autocrlf` false and
 | Topic | Decision |
 |---|---|
 | Platforms | Linux x86-64 and Windows x86-64 (MSVC). Others are untested. |
+| Compression methods | Deflate and stored. Parts with bzip2, LZMA or another method are kept packed (`opaque=1`): no document seen so far has them. |
 | Downloads | One archive per system with an install script, for the current user, like git-lfs. Linux is built for glibc 2.28 with `cargo zigbuild` and stripped, the symbols are a separate file; Windows has the C++ runtime built in (`packaging/`). |
 | Repositories | SHA-1 only. |
 | Partial clones, `git push --mirror` from a working clone | Refused, not supported. |

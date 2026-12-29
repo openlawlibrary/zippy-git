@@ -146,9 +146,6 @@ fn entry_line(entry: &Entry, row: &[String; 15], defaults: &[&str; 15]) -> Resul
     if !pol.events.is_empty() {
         parts.push(format!("events={}", pol.events));
     }
-    if let Some(codec) = &pol.codec {
-        parts.push(format!("codec={codec}"));
-    }
     if pol.residual {
         parts.push("residual=1".to_owned());
     }

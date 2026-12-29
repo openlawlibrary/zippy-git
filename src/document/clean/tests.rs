@@ -1,9 +1,8 @@
 use std::{env, fs, process};
 
-use super::archive::{Item, SIG_EOCD64, SIG_EOCD64_LOC, U16_MAX, U32_MAX, locate, read_entries, unpack};
+use super::archive::{Item, SIG_EOCD64, SIG_EOCD64_LOC, U16_MAX, U32_MAX, locate, read_entries};
 use super::tree::split_matches_at;
 use super::*;
-use crate::compression::othermethods;
 use crate::document::ziplayout::{SIG_CFH, SIG_EOCD, SIG_LFH};
 use crate::num::{to_u64, to_usize};
 use crate::util;
@@ -120,20 +119,6 @@ fn a_document_has_a_most_of_entries() {
     z.extend(&directory);
     let err = read_entries(&z, start, to_u64(directory.len()), 0).map(|_| ()).unwrap_err();
     assert!(err.0.contains("more than 65534 entries"), "{err}");
-}
-
-/// bzip2 and LZMA are searched for their settings only up to a size; the
-/// header's claim is enough to say no.
-#[test]
-fn a_very_large_bzip2_part_is_kept_as_it_is() {
-    let (mut z, start) = one_entry(4, 0, b"");
-    let size = to_u64(z.len()) - start;
-    end_record(&mut z, 1, size, start);
-    let mut items = read(&z).unwrap();
-    items[0].method = othermethods::METHOD_BZIP2;
-    items[0].usize_ = util::MAX_CODEC_SEARCH_BYTES + 1;
-    unpack(&mut items);
-    assert!(items[0].opaque.as_ref().unwrap().contains("too large to search"));
 }
 
 #[test]

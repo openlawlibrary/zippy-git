@@ -82,14 +82,6 @@ pub fn hex(bytes: &[u8]) -> String {
     text
 }
 
-/// The bytes that `text` spells in hex; `None` when it is not hex.
-pub fn from_hex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
-}
-
 /// How many bytes at the start of `left` and `right` are the same.
 pub fn common_prefix(left: &[u8], right: &[u8]) -> usize {
     // 16 bytes at a time, then bytes.
@@ -404,8 +396,6 @@ pub const MAX_NAME_DEPTH: usize = 32;
 pub const MAX_ENTRIES: usize = 0xFFFE;
 /// Extra fields and comments one pointer may describe, decoded.
 pub const MAX_POINTER_FIELD_BYTES: usize = 64 << 20;
-/// A bzip2 or LZMA entry above this is not searched for its codec.
-pub const MAX_CODEC_SEARCH_BYTES: u64 = 256 << 20;
 /// Bytes a fit may hand to the compressor for a part of `n` bytes, over all
 /// its rounds: enough for every fit of the documents seen so far by a wide
 /// margin, and the point where the later tiers take over.
@@ -418,10 +408,6 @@ pub fn fit_budget(n: usize) -> u64 {
 
 /// Compressor models of one document that later entries are tried with first.
 pub const MAX_HINTS: usize = 8;
-/// Plain bytes of bzip2 and LZMA entries one document may have searched for
-/// their settings (each is compressed up to 41 times); later entries get
-/// the first candidate and a residual.
-pub const MAX_CODEC_SEARCH_DOC: u64 = 32 << 20;
 
 /// The part of `fit_budget` that does not depend on the size, except for small parts.
 const FIT_FLOOR: u64 = 1 << 20;

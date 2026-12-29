@@ -13,7 +13,7 @@
 use crate::framework::documents::{Spec, base_entries, structure};
 use crate::framework::git::{fields, is_pointer};
 use crate::framework::tasks::rewrite_pointer;
-use crate::framework::zip::{BZIP2, DEFLATE, DEFLATED, Deflate, Entry, Odd, bzip2, odd_zip, raw_zip};
+use crate::framework::zip::{DEFLATE, DEFLATED, Deflate, Entry, Odd, odd_zip, raw_zip};
 use crate::framework::*;
 use crate::limits::within;
 use crate::local_ref::{PARTS, holds};
@@ -113,29 +113,30 @@ fn layout_patch_cannot_repeat_an_entry() {
 
 /// An entry whose header says 10 bytes and whose stream unpacks to 64 MiB is
 /// damaged: clean keeps its stored bytes and still unpacks the rest.
-fn entry_that_unpacks_past_its_declared_size(comp: Vec<u8>, method: u16) {
+#[test]
+fn entry_that_unpacks_past_its_declared_size() {
     let (_scenario, p) = one();
+    let comp = Deflate { level: 9, ..DEFLATE }.run(&vec![0; 64 << 20]);
     let mut entries = base_entries(DEFLATE);
-    entries.push(Entry::new("word/bomb.bin", 0, method, comp, b"0123456789"));
+    entries.push(Entry::new("word/bomb.bin", 0, DEFLATED, comp, b"0123456789"));
     let pointer = add_and_check_out(&p, "bomb.docx", raw_zip(&entries));
     assert!(pointer.contains("ENTRY word/bomb.bin") && pointer.contains("opaque=1"), "{pointer}");
     assert!(!pointer.contains("PROFILE original"));
 }
 
-cases! { entry_that_unpacks_past_its_declared_size:
-    deflated => (Deflate { level: 9, ..DEFLATE }.run(&vec![0; 64 << 20]), DEFLATED),
-    bzip2 => (zip::bzip2(&vec![0; 64 << 20]), BZIP2),
-}
-
 // --- a document clean cannot describe ---
 
+/// Parts of a method zippy does not unpack are kept as they are, also without any bytes.
 #[test]
-fn empty_bzip2_entry() {
+fn empty_entry_of_another_method() {
     let (_scenario, p) = one();
-    for (name, comp) in [("stream.docx", bzip2(b"")), ("nothing.docx", Vec::new())] {
+    // what bzip2, method 12, writes for no input
+    let stream = b"BZh9\x17\x72\x45\x38\x50\x90\0\0\0\0";
+    for (name, comp) in [("stream.docx", stream.to_vec()), ("nothing.docx", Vec::new())] {
         let mut entries = base_entries(DEFLATE);
-        entries.push(Entry::new("word/empty.bin", 0, BZIP2, comp, b""));
-        add_and_check_out(&p, name, raw_zip(&entries));
+        entries.push(Entry::new("word/empty.bin", 0, 12, comp, b""));
+        let pointer = add_and_check_out(&p, name, raw_zip(&entries));
+        assert!(pointer.contains(" opaque=1") && !pointer.contains("PROFILE original"), "{pointer}");
     }
 }
 

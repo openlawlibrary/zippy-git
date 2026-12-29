@@ -55,10 +55,7 @@ fn shell_words() {
 
 #[test]
 fn hexadecimal() {
-    assert_eq!((hex(b"\x00\xaf"), from_hex("00af").unwrap()), ("00af".into(), b"\x00\xaf".to_vec()));
-    for bad in ["0", "0g", "a\u{e9}0"] {
-        assert_eq!(from_hex(bad), None, "{bad}");
-    }
+    assert_eq!(hex(b"\x00\xaf"), "00af");
 }
 
 #[test]

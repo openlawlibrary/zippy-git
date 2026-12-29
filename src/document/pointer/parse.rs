@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::{Engine as _, alphabet};
 
-use crate::compression::{deduce, othermethods, profiles};
+use crate::compression::{deduce, profiles};
 use crate::document::pointer::{
     BREAK_BLOCK, BREAK_FULL, Cd, Entry, FALLBACK_PROFILE, FIELD_KEYS, Lfh, OLDEST_MAJOR, ORIGINAL_PROFILE,
     OTHER_FORMAT, POINTER_MAGIC, Pointer, Policy, VERSION, format_version, is_safe, perr, py_repr,
@@ -290,16 +290,15 @@ fn bad_item(line: &str, n: usize, item: &str) -> Error {
 
 /// Refuses an entry whose fields contradict each other.
 fn check_policy(n: usize, policy: &Policy) -> Result<()> {
-    let (pre, dfl) = (policy.preflate.is_some(), policy.deflate.is_some());
-    let (codec, opaque) = (policy.codec.is_some(), policy.opaque);
-    let ways = [pre, !policy.flush_offsets.is_empty(), dfl, codec, opaque];
+    let (pre, dfl, opaque) = (policy.preflate.is_some(), policy.deflate.is_some(), policy.opaque);
+    let ways = [pre, !policy.flush_offsets.is_empty(), dfl, opaque];
     if ways.into_iter().filter(|&given| given).count() > 1 {
-        return Err(perr(format!("line {n}: more than one of flush/breaks, preflate, deflate, codec, opaque")));
+        return Err(perr(format!("line {n}: more than one of flush/breaks, preflate, deflate, opaque")));
     }
-    if policy.profile.is_some() && (pre || dfl || codec || opaque) {
-        return Err(perr(format!("line {n}: profile with preflate, deflate, codec or opaque")));
+    if policy.profile.is_some() && (pre || dfl || opaque) {
+        return Err(perr(format!("line {n}: profile with preflate, deflate or opaque")));
     }
-    if (!dfl && !policy.events.is_empty()) || (!dfl && !codec && policy.residual) {
+    if !dfl && (!policy.events.is_empty() || policy.residual) {
         return Err(perr(format!("line {n}: events or residual without a model")));
     }
     if opaque && policy.part.is_some() {
@@ -495,12 +494,6 @@ impl<'text> Parser<'text> {
                     return bad("residual value");
                 }
                 policy.residual = true;
-            }
-            "codec" => {
-                if !othermethods::valid_codec(value) {
-                    return bad("codec");
-                }
-                policy.codec = Some(value.to_owned());
             }
             "part" => {
                 if value != self.entries.len().to_string() {

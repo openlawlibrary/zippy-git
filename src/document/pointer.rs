@@ -105,8 +105,6 @@ pub struct Policy {
     pub events: String,
     /// The compressor comes close only: a patch in the parts tree does the rest.
     pub residual: bool,
-    /// Settings of a bzip2 or LZMA part.
-    pub codec: Option<String>,
     /// The entry's position, when its name cannot be a path in the parts tree.
     pub part: Option<usize>,
     /// The entry could not be unpacked; the parts tree has its stored bytes.

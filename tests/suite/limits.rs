@@ -294,9 +294,7 @@ fn entry_attributes(attributes: &str, reason: &str) {
 }
 
 cases! { entry_attributes:
-    lzma_dictionary => ("method=14 codec=lzma-6-091405005dffffffff", "LZMA dictionary"),
-    // it can be read, but compressing with it takes far more
-    lzma_dictionary_for_compressing => ("method=14 codec=lzma-6-091405005d00000008", "limit for compressing"),
+    unsupported_method => ("method=12", "Unsupported method 12"),
 }
 
 fn profile(profile: &str) {

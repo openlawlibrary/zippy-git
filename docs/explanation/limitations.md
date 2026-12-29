@@ -46,6 +46,6 @@ LFS parts missing from the local store are fetched with one `git lfs smudge` pro
 - Only SHA-1 repositories are supported (git's default object format).
 - Partial clones (`--filter`) are not supported: documents keep their pointer text.
 - `git push --mirror` from a working clone is refused, because it would publish the refs that hold unpushed versions. Push with `--all` and `--tags`. A mirror clone can be pushed with `--mirror`.
-- Encrypted parts, and parts compressed with a method other than deflate, bzip2 and LZMA (Deflate64, for example), are kept as their stored bytes: each version of such a part costs its whole size. The document's other parts are unpacked as usual.
+- Encrypted parts, and parts compressed with a method other than deflate (bzip2, LZMA and Deflate64, for example), are kept as their stored bytes: each version of such a part costs its whole size. The document's other parts are unpacked as usual.
 - Empty (0-byte) files and other files that aren't zips are stored whole.
 - Producers without a profile yet (for example Google Docs, Apple Pages and WPS/OnlyOffice exports) are handled by the fallback, at a small extra cost per part.

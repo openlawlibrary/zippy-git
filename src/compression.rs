@@ -3,7 +3,6 @@
 pub mod breaks;
 pub mod deduce;
 pub mod difflib;
-pub mod othermethods;
 pub mod patch;
 pub mod preflate;
 pub mod profiles;

@@ -33,10 +33,10 @@ For each part, clean uses the first tier that reproduces it:
 | 1. Profile | `PROFILE` or `profile=`, maybe `flush=`/`breaks=` | none |
 | 2. Deduced compressor | `deflate=`, maybe `events=` | none |
 | 3. Fallback corrections | `preflate=` | typically 30–80 bytes per part |
-| 4. Closest model + residual | `deflate=` or `codec=`, and `residual=1` | the bytes the model gets wrong, at `.zippy/residual/<name>`; about the part's compressed size only when no model comes near |
+| 4. Closest model + residual | `deflate=` and `residual=1` | the bytes the model gets wrong, at `.zippy/residual/<name>`; about the part's compressed size only when no model comes near |
 | 5. Whole document | `PROFILE original` | the whole document, as in plain git |
 
-bzip2 and LZMA parts go through tiers 2 and 4 with a codec model (`codec=`) instead of a deflate one. A part that can't be unpacked at all (encrypted, Deflate64 or another method, a damaged stream) keeps its stored bytes (`opaque=1`), which cost what they would in plain git; the document's other parts are still unpacked.
+A part that can't be unpacked at all (encrypted, compressed with bzip2, LZMA or another method than deflate, a damaged stream) keeps its stored bytes (`opaque=1`), which cost what they would in plain git; the document's other parts are still unpacked.
 
 What the zip writer doesn't reproduce outside the parts' data - zip64 records, extra bytes before, between or after entries, local and central headers that disagree - goes into a layout patch (`ARCHIVE layout=1`), typically a few hundred bytes.
 

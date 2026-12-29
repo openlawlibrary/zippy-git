@@ -8,7 +8,7 @@ use crate::compression::preflate;
 use crate::compression::zlib::crc32_of;
 use crate::document::clean::archive::{Item, assign_paths, locate, read_entries, unpack};
 use crate::document::clean::profile::{Assign, choose_profile};
-use crate::document::clean::tiers::{ResModel, Residual, codec_models, deduce_models, preflate_corrections, residuals};
+use crate::document::clean::tiers::{Residual, deduce_models, preflate_corrections, residuals};
 use crate::document::pointer::{self, BREAK_FULL, BREAK_NONE, Entry, Policy};
 use crate::document::ziplayout;
 use crate::num::to_u64;
@@ -80,8 +80,6 @@ pub struct PointerPlan<'doc> {
     pub models: BTreeMap<usize, Model>,
     /// what is stored for the entries nothing reproduces exactly
     pub residual: BTreeMap<usize, Residual>,
-    /// the settings of the bzip2 and LZMA entries
-    pub codecs: BTreeMap<usize, String>,
     /// the patch for the bytes around the entries, when they are not the usual ones
     pub layout: Option<Vec<u8>>,
     /// the archive's comment
@@ -149,9 +147,7 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
         corrections = made;
         unexplained.extend(failed);
     }
-    let (codecs, codec_closest) = codec_models(&items)?;
-    unexplained.extend(codec_closest.keys().map(|&i| (i, "no bzip2/LZMA model reproduces it".into())));
-    let residual = residuals(&items, &unexplained, &closest, &codec_closest)?;
+    let residual = residuals(&items, &unexplained, &closest)?;
     let profile = match profile_name {
         Some(path) => {
             info!("Recording compression profile: {path}");
@@ -168,7 +164,6 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
         corrections,
         models,
         residual,
-        codecs,
         layout: lay,
         comment: comment.to_vec(),
         parts,
@@ -185,12 +180,8 @@ pub fn pointer_entries(plan: &PointerPlan) -> Vec<Entry> {
             None => (None, BREAK_NONE, Vec::new()),
         };
         let mut entry = it.entry.clone();
-        let (mut model, mut codec) = (plan.models.get(&i).cloned(), plan.codecs.get(&i).cloned());
-        match plan.residual.get(&i).map(|residual| residual.0.clone()) {
-            Some(ResModel::Deflate(found)) => model = Some(found),
-            Some(ResModel::Codec(found)) => codec = Some(found),
-            None => {}
-        }
+        // an entry with a residual has the model the residual starts from
+        let model = plan.residual.get(&i).map(|residual| &residual.0).or_else(|| plan.models.get(&i));
         entry.policy = Policy {
             use_data_descriptor: entry.policy.use_data_descriptor,
             dd_has_signature: entry.policy.dd_has_signature,
@@ -198,10 +189,9 @@ pub fn pointer_entries(plan: &PointerPlan) -> Vec<Entry> {
             flush_offsets: offs.clone(),
             preflate: plan.corrections.get(&i).cloned(),
             profile: name.filter(|n| *n != plan.profile).map(ToOwned::to_owned),
-            deflate: model.as_ref().map(Model::params_text),
-            events: model.as_ref().map(Model::events_text).unwrap_or_default(),
+            deflate: model.map(Model::params_text),
+            events: model.map(Model::events_text).unwrap_or_default(),
             residual: plan.residual.contains_key(&i),
-            codec,
             part: it.part,
             opaque: it.opaque.is_some(),
         };

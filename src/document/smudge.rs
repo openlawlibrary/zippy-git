@@ -11,7 +11,7 @@ use git2::{Oid, Repository};
 
 use crate::compression::profiles::{self, Profile};
 use crate::compression::zlib::crc32_of;
-use crate::compression::{deduce, othermethods, patch, preflate};
+use crate::compression::{deduce, patch, preflate};
 use crate::document::pointer::{self, Entry, Pointer};
 use crate::document::ziplayout::{self, METHOD_DEFLATE, METHOD_STORE};
 use crate::document::{cache, reuse};
@@ -128,9 +128,7 @@ fn entry_part<'parts>(
             Ok(comp)
         }
     };
-    let comp: Cow<[u8]> = if let Some(codec) = &pol.codec {
-        Cow::Owned(residual(othermethods::compress(codec, raw)?)?)
-    } else if lfh.method == METHOD_STORE {
+    let comp: Cow<[u8]> = if lfh.method == METHOD_STORE {
         Cow::Borrowed(raw)
     } else if lfh.method != METHOD_DEFLATE {
         return Err(Error(format!("Unsupported method {} for {}", lfh.method, ent.name)));

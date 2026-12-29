@@ -41,8 +41,6 @@ C_LIBRARIES = {
     "libgit2-sys": ("libgit2", "libgit2/COPYING"),
     "libz-sys": ("zlib", "src/zlib/LICENSE"),
     "libz-ng-sys": ("zlib-ng", "src/zlib-ng/LICENSE.md"),
-    "bzip2-sys": ("bzip2", "bzip2-1.0.8/LICENSE"),
-    "lzma-sys": ("liblzma (XZ Utils)", "xz-5.2/COPYING"),
 }
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
 

@@ -8,7 +8,7 @@ One download per system, with an install script: see [docs/how-to/install.md](do
 
 ## Build
 
-Needs Rust 1.89 or newer, a C compiler and CMake. Everything else (libgit2, zlib, zlib-ng, bzip2, xz, preflate-rs) is built in and linked statically.
+Needs Rust 1.89 or newer, a C compiler and CMake. Everything else (libgit2, zlib, zlib-ng, preflate-rs) is built in and linked statically.
 
 ```bash
 git clone https://github.com/openlawlibrary/zippy-git
@@ -59,4 +59,4 @@ The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides
 
 ## License
 
-Apache-2.0, see `LICENSE`. The binary links libgit2 (GPLv2 with linking exception), zlib, zlib-ng, bzip2, xz, preflate-rs and, through it, cabac (LGPL-3.0-or-later); their licences apply to those parts. The downloads carry all of them in `THIRD-PARTY-LICENSES.txt`.
+Apache-2.0, see `LICENSE`. The binary links libgit2 (GPLv2 with linking exception), zlib, zlib-ng, preflate-rs and, through it, cabac (LGPL-3.0-or-later); their licences apply to those parts. The downloads carry all of them in `THIRD-PARTY-LICENSES.txt`.

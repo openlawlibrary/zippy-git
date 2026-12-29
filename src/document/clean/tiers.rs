@@ -7,7 +7,7 @@ use std::env;
 
 use crate::compression::deduce::{self, Model, Params};
 use crate::compression::zlib::Engine;
-use crate::compression::{othermethods, patch, preflate};
+use crate::compression::{patch, preflate};
 use crate::document::cache;
 use crate::document::clean::archive::Item;
 use crate::num::to_u64;
@@ -112,17 +112,8 @@ pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deduction
     Ok((found, closest))
 }
 
-/// What a residual is the difference to: the output of the closest compressor.
-#[derive(Clone)]
-pub enum ResModel {
-    /// A deflate compressor with its settings and flushes.
-    Deflate(Model),
-    /// A bzip2 or LZMA compressor, as pointer text.
-    Codec(String),
-}
-
 /// Closest model, the patch from its output, and why the entry needs one.
-pub type Residual = (ResModel, Vec<u8>, String);
+pub type Residual = (Model, Vec<u8>, String);
 
 /// The last tier: for each entry in `todo` the closest compressor and a patch
 /// from what it writes to the entry's real data, tried out before it is used.
@@ -132,67 +123,20 @@ pub fn residuals(
     items: &[Item],
     todo: &[(usize, String)],
     models: &HashMap<usize, Vec<Model>>,
-    codecs: &BTreeMap<usize, Vec<String>>,
 ) -> Result<BTreeMap<usize, Residual>> {
     let mut out = BTreeMap::new();
     for (number, why) in todo {
         let i = *number;
         let it = &items[i];
         let (data, comp) = (it.raw(), it.comp);
-        let (model, patch, have) = if othermethods::is_other(it.method) {
-            let mut best: Option<(String, Vec<u8>)> = None;
-            for codec in &codecs[&i] {
-                let patch = patch::make_patch(&othermethods::compress(codec, data)?, comp);
-                if best.as_ref().is_none_or(|current| patch.len() < current.1.len()) {
-                    best = Some((codec.clone(), patch));
-                }
-            }
-            let (codec, patch) = best.ok_or_else(|| Error(format!("no codec model for {}", it.name)))?;
-            let have = othermethods::compress(&codec, data)?;
-            (ResModel::Codec(codec), patch, have)
-        } else {
-            let default = [Model::bare(Params { engine: Engine::Zlib, level: 6, memlevel: 8, wbits: 15, strategy: 0 })];
-            let near = models.get(&i).filter(|list| !list.is_empty()).map_or(&default[..], Vec::as_slice);
-            let (model, patch) = deduce::best_residual(data, comp, near)?.expect("at least one model is tried");
-            let have = deduce::compress(data, &model)?;
-            (ResModel::Deflate(model), patch, have)
-        };
+        let default = [Model::bare(Params { engine: Engine::Zlib, level: 6, memlevel: 8, wbits: 15, strategy: 0 })];
+        let near = models.get(&i).filter(|list| !list.is_empty()).map_or(&default[..], Vec::as_slice);
+        let (model, patch) = deduce::best_residual(data, comp, near)?.expect("at least one model is tried");
+        let have = deduce::compress(data, &model)?;
         if patch::apply_patch(&have, &patch)? != comp {
             return Err(Error(format!("residual for {} does not rebuild it", it.name)));
         }
         out.insert(i, (model, patch, why.clone()));
     }
     Ok(out)
-}
-
-/// The exact codec per entry, and the closest ones for the entries without.
-type CodecModels = (BTreeMap<usize, String>, BTreeMap<usize, Vec<String>>);
-
-/// bzip2 and LZMA entries.
-pub fn codec_models(items: &[Item]) -> Result<CodecModels> {
-    let mut found = BTreeMap::new();
-    let mut closest = BTreeMap::new();
-    let mut left = util::MAX_CODEC_SEARCH_DOC;
-    for (i, it) in items.iter().enumerate() {
-        if it.is_dir || it.opaque.is_some() || !othermethods::is_other(it.method) {
-            continue;
-        }
-        if to_u64(it.raw().len()) > left {
-            // the document's search budget is spent: no search, a residual
-            // against the first candidate
-            closest.insert(i, othermethods::candidates(it.method, it.comp)?.into_iter().take(1).collect());
-            continue;
-        }
-        left = left.saturating_sub(to_u64(it.raw().len()));
-        let (exact, near) = othermethods::deduce(it.method, it.raw(), it.comp)?;
-        match exact {
-            Some(codec) => {
-                found.insert(i, codec);
-            }
-            None => {
-                closest.insert(i, near);
-            }
-        }
-    }
-    Ok((found, closest))
 }

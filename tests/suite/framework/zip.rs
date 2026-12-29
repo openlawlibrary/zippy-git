@@ -5,8 +5,6 @@ use std::ffi::c_int;
 
 pub const STORED: u16 = 0;
 pub const DEFLATED: u16 = 8;
-pub const BZIP2: u16 = 12;
-pub const LZMA: u16 = 14;
 
 pub fn crc32(data: &[u8]) -> u32 {
     data.chunks(1 << 30).fold(0, |c, d| unsafe { libz_sys::crc32(c as _, d.as_ptr(), d.len() as _) as u32 })
@@ -135,62 +133,6 @@ pub fn deflate_level(data: &[u8], level: i32) -> Vec<u8> {
     Deflate { level, ..DEFLATE }.run(data)
 }
 
-pub fn bzip2(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0u8; data.len() + data.len() / 100 + 1000];
-    unsafe {
-        let mut s: bzip2_sys::bz_stream = std::mem::zeroed();
-        assert_eq!(bzip2_sys::BZ2_bzCompressInit(&raw mut s, 9, 0, 0), bzip2_sys::BZ_OK);
-        s.next_in = data.as_ptr() as *mut _;
-        s.avail_in = data.len() as u32;
-        s.next_out = out.as_mut_ptr().cast();
-        s.avail_out = out.len() as u32;
-        assert_eq!(bzip2_sys::BZ2_bzCompress(&raw mut s, bzip2_sys::BZ_FINISH), bzip2_sys::BZ_STREAM_END);
-        let left = s.avail_out as usize;
-        bzip2_sys::BZ2_bzCompressEnd(&raw mut s);
-        out.truncate(out.len() - left);
-    }
-    out
-}
-
-/// An LZMA entry's data: the zip header (version, properties), then the raw
-/// stream with its end marker.
-pub fn lzma(data: &[u8]) -> Vec<u8> {
-    lzma_with(data, None)
-}
-
-/// The same with another dictionary size in the properties.
-pub fn lzma_with(data: &[u8], dictionary: Option<u32>) -> Vec<u8> {
-    unsafe {
-        let mut options: lzma_sys::lzma_options_lzma = std::mem::zeroed();
-        assert_eq!(lzma_sys::lzma_lzma_preset(&raw mut options, 6), 0);
-        let filters = [
-            lzma_sys::lzma_filter { id: lzma_sys::LZMA_FILTER_LZMA1, options: (&raw mut options).cast() },
-            lzma_sys::lzma_filter { id: lzma_sys::LZMA_VLI_UNKNOWN, options: std::ptr::null_mut() },
-        ];
-        let mut props = [0u8; 5];
-        assert_eq!(lzma_sys::lzma_properties_encode(filters.as_ptr(), props.as_mut_ptr()), lzma_sys::LZMA_OK);
-        if let Some(d) = dictionary {
-            props[1..].copy_from_slice(&d.to_le_bytes());
-        }
-        let mut body = vec![0u8; data.len() * 2 + 4096];
-        let mut n = 0;
-        let rc = lzma_sys::lzma_raw_buffer_encode(
-            filters.as_ptr(),
-            std::ptr::null(),
-            data.as_ptr(),
-            data.len(),
-            body.as_mut_ptr(),
-            &raw mut n,
-            body.len(),
-        );
-        assert_eq!(rc, lzma_sys::LZMA_OK, "lzma");
-        let mut out = vec![9, 4, 5, 0];
-        out.extend(props);
-        out.extend(&body[..n]);
-        out
-    }
-}
-
 /// One entry as it stands in the file; nothing is recompressed.
 #[derive(Clone)]
 pub struct Entry {
@@ -308,25 +250,13 @@ impl Writer<'_> {
         for p in parts {
             let comp = match p.method {
                 DEFLATED => deflate_level(p.data, p.level),
-                BZIP2 => bzip2(p.data),
-                LZMA => lzma(p.data),
                 _ => p.data.to_vec(),
             };
             let mut flags = if p.name.is_ascii() { 0 } else { 0x800 };
-            if p.method == LZMA {
-                flags |= 2;
-            }
             if self.descriptors {
                 flags |= 8;
             }
-            let mut version = match p.method {
-                BZIP2 => 46,
-                LZMA => 63,
-                _ => 20,
-            };
-            if self.zip64 {
-                version = version.max(45);
-            }
+            let version = if self.zip64 { 45 } else { 20 };
             let sizes = [crc32(p.data), comp.len() as u32, p.data.len() as u32];
             let local = if self.descriptors { [0; 3] } else { sizes };
             let offset = out.len() as u32;

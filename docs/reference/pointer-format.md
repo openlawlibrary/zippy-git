@@ -60,18 +60,17 @@ Used on `DEFAULTS` and, where they differ, on `ENTRY`:
 
 ## Entry fields
 
-At most one of `flush=`/`breaks=`, `preflate=`, `deflate=`, `codec=` and `opaque=` appears on an entry.
+At most one of `flush=`/`breaks=`, `preflate=`, `deflate=` and `opaque=` appears on an entry.
 
 | Field | Meaning |
 |---|---|
-| `profile=<profile>` | This part uses another [profile](#profile-text) than the `PROFILE` line. Never combined with `preflate=`, `deflate=`, `codec=` or `opaque=`. |
+| `profile=<profile>` | This part uses another [profile](#profile-text) than the `PROFILE` line. Never combined with `preflate=`, `deflate=` or `opaque=`. |
 | `flush=<gaps>` | Word: uncompressed offsets of the full flushes inside the part |
 | `breaks=<gaps>` | Other producers: uncompressed offsets where blocks were cut early |
 | `preflate=<base64>` | preflate-rs corrections for this part |
 | `deflate=<engine>-<level>-<memLevel>-<windowBits>-<strategy>` | A compressor model clean deduced for this part; engine `zlib` or `ng` (zlib-ng 2.2) |
 | `events=<gaps>` | With `deflate=`: where the producer flushed. Each gap is followed by the flushes at that offset: `B` Z_BLOCK, `P` partial, `S` sync, `F` full |
-| `codec=<name>` | A bzip2 or LZMA part: `bzip2-<level>` or `lzma-<preset>[e]-<header hex>` |
-| `residual=1` | With `deflate=` or `codec=`: the model is close but not exact; the patch to the original stream is at `.zippy/residual/<name>` (`.zippy/residual/.zippy/part/<n>` with `part=`) |
+| `residual=1` | With `deflate=`: the model is close but not exact; the patch to the original stream is at `.zippy/residual/<name>` (`.zippy/residual/.zippy/part/<n>` with `part=`) |
 | `part=<n>` | The entry's name can't be a path in the tree (a duplicate, another part's folder, `.` or `..`, a leading `/`, a `\` or `:`, a name git reserves such as `.git*` and its NTFS short forms, a path under `.zippy`, more than 32 path components); its plain bytes are at `.zippy/part/<n>[.ext]`. `n` is the entry's position, from 0 |
 | `opaque=1` | The entry can't be unpacked (encrypted, unsupported method, damaged); its stored bytes are at `.zippy/opaque/<n>` |
 
@@ -112,13 +111,12 @@ A reader refuses a pointer that exceeds any of these, and clean stores a documen
 - 65,534 `ENTRY` lines;
 - 65,535 bytes in one byte field, and 64 MiB for the extra fields and comments of all entries together;
 - two entries that read the same part (a repeated name without `part=`);
-- an LZMA dictionary above 256 MiB in a `codec=`;
 - a `TREE` that is not a tree object.
 - an entry name longer than 65,535 bytes, or (without `part=`) with more than 36 folder levels;
 - a profile whose `tune` values are outside zlib's own: good length and max lazy 0 to 258, nice length 1 to 258, max chain 1 to 4096;
 - a parts tree that lists a folder the entries name more than once.
 
-clean also stops describing a part in detail, and stores it by a simpler tier, when: its deflate stream has more than 65,536 blocks (no preflate corrections) or more than 4,096 block ends or flush points (no fit); a fit has compressed 64 times the part's size plus 1 MiB (less for a part under 4 KiB: 320 times its size); an LZMA dictionary is over 64 MiB (no codec model; reading allows 256 MiB). Per document: the compressor search runs on at most 128 MiB of parts, largest first (`ZIPPY_MAX_SEARCH_MB`); the first 8 compressor models found are tried first on later parts; 32 MiB of bzip2 and LZMA parts are searched for their settings, and later ones get the first candidate and a residual; the layout patch spends a fixed amount of work on real diffs and writes the remaining gaps as plain replacements.
+clean also stops describing a part in detail, and stores it by a simpler tier, when: its deflate stream has more than 65,536 blocks (no preflate corrections) or more than 4,096 block ends or flush points (no fit); a fit has compressed 64 times the part's size plus 1 MiB (less for a part under 4 KiB: 320 times its size). Per document: the compressor search runs on at most 128 MiB of parts, largest first (`ZIPPY_MAX_SEARCH_MB`); the first 8 compressor models found are tried first on later parts; the layout patch spends a fixed amount of work on real diffs and writes the remaining gaps as plain replacements.
 
 `git zippy verify`, `prune`, `sync` and the hooks read at most 5,000,000 changed files and 512 folder levels of one commit; a commit beyond that is reported and not read.
 
