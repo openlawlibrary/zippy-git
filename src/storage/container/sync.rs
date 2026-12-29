@@ -5,9 +5,10 @@ use std::sync::atomic::{self, AtomicBool};
 
 use git2::{Oid, Repository};
 
+use crate::git;
 use crate::storage::container::local::{local_trees, staged_entries};
 use crate::storage::container::publish::{fetch_target, publish, push_target, push_url, safe_remote};
-use crate::storage::container::refs::{Tips, git, ref_names, text};
+use crate::storage::container::refs::{Tips, ref_names};
 use crate::storage::container::scan::pointers_in_commit;
 use crate::storage::container::tracking::{fold_tracking, tracking_tips};
 use crate::storage::container::trees::{commit_at, contains, is_tree, leaves, tree_at};
@@ -104,8 +105,8 @@ const MAX_SYNC_NOTES: usize = 10;
 /// The branches and tags of the repository at `url` whose commit this
 /// clone has: (ref name, commit).
 fn listed_tips(repo: &Repository, url: &str) -> Tips {
-    let listed = match git(&["ls-remote", "--heads", "--tags", url], &[]) {
-        Ok(output) if output.status.success() => text(&output.stdout),
+    let listed = match git::run_in_english(&["ls-remote", "--heads", "--tags", url], &[]) {
+        Ok(output) if output.status.success() => git::text(&output.stdout),
         _ => {
             log(&format!("could not list the branches of {}; nothing is published for them", safe_remote(url)));
             return Vec::new();

@@ -4,7 +4,8 @@ use std::sync::atomic;
 
 use super::filter::read_stdin;
 use super::repo_dir;
-use crate::integration::{filter_process, track};
+use crate::git;
+use crate::integration::track;
 use crate::storage::container;
 use crate::util::{self, Result};
 
@@ -20,7 +21,7 @@ pub fn reported(result: Result<i32>) -> i32 {
 /// `git zippy verify`: check every pointer of `rev`, or of HEAD and the
 /// working tree.
 pub fn verify(rev: Option<&str>) -> Result<i32> {
-    let status = container::verify(&filter_process::discover()?, rev.unwrap_or("HEAD"))?;
+    let status = container::verify(&git::discover()?, rev.unwrap_or("HEAD"))?;
     Ok(if rev.is_none() && worktree_pointers() { 1 } else { status })
 }
 
@@ -42,7 +43,7 @@ fn worktree_pointers() -> bool {
 
 /// `git zippy sync`: send `remote` the parts it lacks.
 pub fn sync(remote: &str) -> Result<i32> {
-    let repo = filter_process::discover()?;
+    let repo = git::discover()?;
     container::SYNCING.store(true, atomic::Ordering::Relaxed);
     container::sync_command(&repo, remote)?;
     Ok(0)
@@ -50,21 +51,21 @@ pub fn sync(remote: &str) -> Result<i32> {
 
 /// `git zippy prune`: drop unpushed versions that nothing names any more.
 pub fn prune() -> Result<i32> {
-    let (kept, dropped) = container::prune(&filter_process::discover()?)?;
+    let (kept, dropped) = container::prune(&git::discover()?)?;
     println!("{}: {dropped} parts tree(s) dropped, {kept} kept", container::LOCAL);
     Ok(0)
 }
 
 /// `git zippy hook post-commit`.
 pub fn post_commit() -> Result<i32> {
-    container::post_commit(&filter_process::discover()?)?;
+    container::post_commit(&git::discover()?)?;
     Ok(0)
 }
 
 /// `git zippy hook pre-push`: `args` are the remote's name and address, and
 /// what is pushed comes on standard input.
 pub fn pre_push(args: &[String]) -> Result<i32> {
-    let repo = filter_process::discover()?;
+    let repo = git::discover()?;
     let input = String::from_utf8_lossy(&read_stdin()).into_owned();
     let lines: Vec<String> = input.lines().map(str::to_owned).collect();
     container::pre_push(&repo, args.first().map_or("origin", String::as_str), &lines)?;

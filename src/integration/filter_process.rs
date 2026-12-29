@@ -10,16 +10,16 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Builder};
 use std::time::Duration;
-use std::{env, process, result, str};
+use std::{process, result, str};
 
 use git2::Repository;
 
 use crate::document::{clean, pointer, smudge};
 use crate::integration::setup;
-use crate::log;
 use crate::num::{to_i64, to_u64, to_usize};
 use crate::storage::container;
 use crate::util::{self, Error, Result, env_int};
+use crate::{git, log};
 
 /// The most bytes git accepts in one packet.
 const MAX_PKT_DATA: usize = 65516;
@@ -573,16 +573,6 @@ fn sweep_spills(git_dir: &Path) -> PathBuf {
     git_dir.to_path_buf()
 }
 
-/// The repository git is working on. git runs filters and hooks with
-/// `GIT_DIR` set when the repository is not simply above the current folder
-/// (`git --git-dir=X --work-tree=Y`, `git -C`, some worktree set-ups).
-pub fn discover() -> Result<Repository> {
-    if env::var_os("GIT_DIR").is_some_and(|value| !value.is_empty()) {
-        return Ok(Repository::open_from_env()?);
-    }
-    Ok(Repository::discover(env::current_dir()?)?)
-}
-
 /// A private copy of stdout for the protocol, with stdout itself pointed at
 /// stderr so that stray prints cannot corrupt the pkt-line stream.
 #[cfg(unix)]
@@ -630,9 +620,8 @@ pub fn main() -> i32 {
         // The protocol gets a private copy of stdout; stdout becomes stderr.
         let writer = PktWriter { output: BufWriter::with_capacity(1 << 16, private_stdout()?) };
         let reader = PktReader { input: BufReader::with_capacity(1 << 16, io::stdin().lock()) };
-        let repo = discover()?;
-        let wd = repo.workdir().map_or_else(|| env::current_dir().unwrap_or_default(), Path::to_path_buf);
-        setup::ensure_repo(&wd);
+        let repo = git::discover()?;
+        setup::ensure_repo(&git::workdir(&repo));
         let results = Arc::new(Results {
             git_dir: sweep_spills(repo.path()),
             budget: env_int("ZIPPY_DELAY_MEMORY", MEMORY_BUDGET),

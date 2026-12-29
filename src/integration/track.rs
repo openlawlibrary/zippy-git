@@ -6,9 +6,8 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
 
-use crate::integration::filter_process;
+use crate::git;
 use crate::num::to_u64;
 use crate::storage::{container, lfs};
 use crate::util::{self, Error, Result};
@@ -202,8 +201,7 @@ pub fn track(repo_dir: &Path, patterns: &[String], lfs: Option<&str>) -> Result<
     }
     report.extend(ignore_lock_files(repo_dir)?);
     for pattern in patterns {
-        let out = Command::new("git").args(["ls-files", "--", pattern]).current_dir(repo_dir).output()?;
-        let n = String::from_utf8_lossy(&out.stdout).split_whitespace().count();
+        let n = git::run(&["ls-files", "--", pattern], Some(repo_dir)).1.split_whitespace().count();
         if n > 0 {
             report.push(format!(
                 "{n} file(s) matching \"{pattern}\" are already committed; they stay as they are until they change. To store them unpacked now: git zippy convert \"{pattern}\""
@@ -273,27 +271,6 @@ pub fn lfs_value(extensions: &[String]) -> Option<String> {
 
 // --- git zippy checkout ----------------------------------------------------------
 
-/// Run git in `cwd` with `input` on its standard input; its output, or an error that says why it failed.
-pub fn git_bytes(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
-    let mut command = Command::new("git");
-    command.args(args).current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
-    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = command.spawn()?;
-    let stdin = child.stdin.take();
-    // written while the output is read: git waits for its output to be taken
-    // before it reads on
-    let out = thread::scope(|scope| {
-        if let (Some(mut pipe), Some(data)) = (stdin, input) {
-            scope.spawn(move || util::best_effort(pipe.write_all(data)));
-        }
-        child.wait_with_output()
-    })?;
-    if !out.status.success() {
-        return Err(Error(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())));
-    }
-    Ok(out.stdout)
-}
-
 /// The items of a NUL-separated list.
 fn split0(bytes: &[u8]) -> Vec<String> {
     bytes
@@ -341,7 +318,7 @@ impl Sizes {
 pub fn pointer_files(top: &Path, pathspecs: &[String], cwd: Option<&Path>) -> Result<Vec<String>> {
     let mut args = vec!["ls-files", "-s", "-z", "--full-name", "--"];
     args.extend(pathspecs.iter().map(String::as_str));
-    let listed = git_bytes(cwd.unwrap_or(top), &args, None)?;
+    let listed = git::output(&args, cwd.unwrap_or(top), None)?;
     let mut staged: Vec<(String, String)> = Vec::new();
     for rec in split0(&listed) {
         let Some((info, path)) = rec.split_once('\t') else { continue };
@@ -358,13 +335,13 @@ pub fn pointer_files(top: &Path, pathspecs: &[String], cwd: Option<&Path>) -> Re
         input.extend_from_slice(path.as_bytes());
         input.push(0);
     }
-    let attrs = split0(&git_bytes(top, &["check-attr", "-z", "--stdin", "filter"], Some(&input))?);
+    let attrs = split0(&git::output(&["check-attr", "-z", "--stdin", "filter"], top, Some(&input))?);
     // path, attribute, value
     let zippy = attrs.as_chunks::<3>().0.iter().filter(|[_, _, value]| value == "zippy").map(|[path, _, _]| path);
     let by_path: HashMap<&str, &String> = staged.iter().map(|(path, oid)| (path.as_str(), oid)).collect();
     // A file that is the index's pointer has the pointer's size. Only when
     // both sizes are known and differ is the file left unopened.
-    let repo = filter_process::discover().or_else(|_| Ok::<_, Error>(git2::Repository::open(top)?)).ok();
+    let repo = git::discover().or_else(|_| Ok::<_, Error>(git2::Repository::open(top)?)).ok();
     let odb = repo.as_ref().and_then(|opened| opened.odb().ok());
     let pointer_size = |path: &str| {
         let oid = git2::Oid::from_str(by_path.get(path)?).ok()?;
@@ -442,11 +419,11 @@ pub fn report(paths: &[String]) -> Vec<String> {
 /// Of the NUL-separated repository paths in `listed`, those whose `filter`
 /// attribute is zippy.
 pub fn with_zippy_filter(repo: &Path, listed: &[u8]) -> Result<Vec<OsString>> {
-    let said = git_bytes(repo, &["check-attr", "-z", "--stdin", "filter"], Some(listed))?;
+    let said = git::output(&["check-attr", "-z", "--stdin", "filter"], repo, Some(listed))?;
     // path NUL attribute NUL value NUL
     let fields: Vec<&[u8]> = said.split(|byte| *byte == 0).collect();
     let zippy = fields.as_chunks::<3>().0.iter().filter(|[_, _, value]| *value == b"zippy");
-    Ok(zippy.map(|[path, _, _]| util::os_from_bytes(path)).collect())
+    Ok(zippy.map(|[path, _, _]| git::path_from_bytes(path)).collect())
 }
 
 #[cfg(test)]

@@ -7,9 +7,10 @@ use std::{env, thread};
 
 use git2::{Commit, Repository};
 
+use crate::git;
 use crate::num::to_u64;
 use crate::storage::container::local::update_local;
-use crate::storage::container::refs::{git, signature, text};
+use crate::storage::container::refs::signature;
 use crate::storage::container::sync::{SYNCING, lacking_on_remote};
 use crate::storage::container::tracking::{fold_tracking, hold, keep_log, tracking_ref};
 use crate::storage::container::trees::{commit_at, contains, tree_of, with_trees};
@@ -63,11 +64,11 @@ pub fn push_target(remote: &str) -> (String, String) {
 pub fn fetch_target(repo: &Repository, source: &str, track: &str) -> Result<bool> {
     // the fetch replaces the tracking ref: keep what it holds now
     util::best_effort(fold_tracking(repo));
-    let fetch = git(&["fetch", "--quiet", "--no-tags", source, &format!("+{REF}:{track}")], &[])?;
+    let fetch = git::run_in_english(&["fetch", "--quiet", "--no-tags", source, &format!("+{REF}:{track}")], &[])?;
     if fetch.status.success() {
         return Ok(true);
     }
-    let err = text(&fetch.stderr);
+    let err = git::text(&fetch.stderr);
     if err.contains("couldn't find remote ref") || err.contains("could not find remote ref") {
         if let Ok(mut reference) = repo.find_reference(track) {
             util::best_effort(reference.delete());
@@ -116,7 +117,10 @@ pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usi
         let commit = fresh.commit(None, &sig, &sig, "zippy parts\n", &tree, &parents)?;
         let lease = format!("--force-with-lease={REF}:{}", held.map(|oid| oid.to_string()).unwrap_or_default());
         let spec = format!("{commit}:{REF}");
-        let push = git(&["-c", "pack.useSparse=false", "push", "--quiet", &lease, remote, &spec], &[(SYNC_ENV, "1")])?;
+        let push = git::run_in_english(
+            &["-c", "pack.useSparse=false", "push", "--quiet", &lease, remote, &spec],
+            &[(SYNC_ENV, "1")],
+        )?;
         if push.status.success() {
             // the remote has it: a tracking ref that cannot be written must
             // not fail the push; the next fetch sets it
@@ -127,7 +131,7 @@ pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usi
             update_local(&fresh, &[], None, "zippy local: after push")?;
             return Ok(todo.len());
         }
-        let err = text(&push.stderr);
+        let err = git::text(&push.stderr);
         if moved_by_gc(&err) {
             // git-lfs scans what is pushed with its own object reader, which
             // loses an object that a background 'git gc' packs meanwhile
@@ -196,8 +200,8 @@ pub fn safe_remote(remote: &str) -> String {
 /// The URL `git push <remote>` uses, when it is not the fetch URL.
 pub fn push_url(remote: &str) -> Option<String> {
     let url = |args: &[&str]| {
-        let output = git(args, &[]).ok()?;
-        let text = text(&output.stdout).trim().to_owned();
+        let output = git::run_in_english(args, &[]).ok()?;
+        let text = git::text(&output.stdout).trim().to_owned();
         (output.status.success() && !text.is_empty()).then_some(text)
     };
     let push = url(&["remote", "get-url", "--push", remote])?;

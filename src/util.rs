@@ -3,7 +3,6 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::ffi::OsString;
 use std::num::NonZero;
 use std::panic::{self, AssertUnwindSafe};
 use std::str::Utf8Error;
@@ -199,19 +198,6 @@ where
         }
     });
     slots.into_iter().map(|slot| slot.into_inner().ok().flatten().expect("every job has run")).collect()
-}
-
-/// A path as git printed it. Unix paths are bytes; elsewhere git prints UTF-8.
-#[cfg(unix)]
-pub fn os_from_bytes(bytes: &[u8]) -> OsString {
-    use std::os::unix::ffi::OsStringExt as _;
-    OsString::from_vec(bytes.to_vec())
-}
-
-/// A path as git printed it. Unix paths are bytes; elsewhere git prints UTF-8.
-#[cfg(not(unix))]
-pub fn os_from_bytes(bytes: &[u8]) -> OsString {
-    String::from_utf8_lossy(bytes).into_owned().into()
 }
 
 /// Run `action`; a panic inside it becomes an error. One document's bug must not

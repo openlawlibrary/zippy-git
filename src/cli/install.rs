@@ -3,7 +3,8 @@
 use std::env;
 use std::path::Path;
 
-use super::{VERSION, git, repo_dir};
+use super::{VERSION, repo_dir};
+use crate::git;
 use crate::integration::{setup, track};
 use crate::util::{Error, Result};
 
@@ -42,11 +43,11 @@ pub fn install(local: bool, force: bool) -> Result<i32> {
         ("filter.zippy.process", filter_value("filter-process")),
         ("filter.zippy.required", "true".to_owned()),
     ] {
-        if git(&["config", scope, key, &value], None).0 != 0 {
+        if !git::run(&["config", scope, key, &value], None).0 {
             return Err(Error(format!("git config {scope} {key} failed; nothing more was changed")));
         }
     }
-    git(&["config", scope, "--unset", "zippy.python"], None);
+    git::run(&["config", scope, "--unset", "zippy.python"], None);
     println!(
         "git zippy {VERSION}: filter configured ({}), binary {}",
         if local { "this repository" } else { "~/.gitconfig" },
@@ -77,8 +78,8 @@ pub fn install(local: bool, force: bool) -> Result<i32> {
 /// `git zippy uninstall`: undo what `install` did.
 pub fn uninstall(local: bool) -> i32 {
     let scope = if local { "--local" } else { "--global" };
-    git(&["config", scope, "--remove-section", "filter.zippy"], None);
-    git(&["config", scope, "--unset", "zippy.python"], None);
+    git::run(&["config", scope, "--remove-section", "filter.zippy"], None);
+    git::run(&["config", scope, "--unset", "zippy.python"], None);
     println!("filter configuration removed ({})", if local { "this repository" } else { "~/.gitconfig" });
     if let Some(repo) = repo_dir() {
         for (key, value) in setup::remove_repo(&repo) {

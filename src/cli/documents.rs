@@ -5,16 +5,17 @@ use std::env;
 use std::path::Path;
 use std::process::Command;
 
-use super::{git, needed_repo_dir};
+use super::needed_repo_dir;
 use crate::document::clean;
+use crate::git;
 use crate::integration::track;
 use crate::util::{self, Error, Result};
 
 /// `git zippy checkout`: rebuild documents that still hold pointer text.
 pub fn checkout(paths: &[String]) -> Result<i32> {
     let repo = needed_repo_dir()?;
-    if git(&["config", "filter.zippy.process"], None).1.trim().is_empty()
-        && git(&["config", "filter.zippy.smudge"], None).1.trim().is_empty()
+    if git::run(&["config", "filter.zippy.process"], None).1.trim().is_empty()
+        && git::run(&["config", "filter.zippy.smudge"], None).1.trim().is_empty()
     {
         return Err(Error("the zippy filter is not configured; run 'git zippy install'".into()));
     }
@@ -24,7 +25,7 @@ pub fn checkout(paths: &[String]) -> Result<i32> {
         if !paths.is_empty() {
             let mut ls = vec!["ls-files", "--"];
             ls.extend(paths.iter().map(String::as_str));
-            if git(&ls, None).1.trim().is_empty() {
+            if git::run(&ls, None).1.trim().is_empty() {
                 return Err(Error("no tracked file matches the path(s) given".into()));
             }
         }
@@ -52,7 +53,7 @@ pub fn convert(paths: &[String]) -> Result<i32> {
     } else {
         ls.extend(paths.iter().map(String::as_str));
     }
-    let tracked = track::with_zippy_filter(&repo, &track::git_bytes(&cwd, &ls, None)?)?;
+    let tracked = track::with_zippy_filter(&repo, &git::output(&ls, &cwd, None)?)?;
     let before = staged_documents(&repo);
     for chunk in tracked.chunks(100) {
         let mut command = Command::new("git");
@@ -83,9 +84,8 @@ pub fn convert(paths: &[String]) -> Result<i32> {
 /// path -> blob id of every index entry.
 fn staged_documents(repo: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Ok(output) = Command::new("git").args(["ls-files", "-s", "-z"]).current_dir(repo).output() else { return out };
-    for entry in output.stdout.split(|byte| *byte == 0) {
-        let rec = String::from_utf8_lossy(entry);
+    let (_, listed) = git::run(&["ls-files", "-s", "-z"], Some(repo));
+    for rec in listed.split('\0') {
         if let Some((meta, path)) = rec.split_once('\t') {
             let mut fields = meta.split(' ').skip(1);
             if let (Some(oid), Some("0")) = (fields.next(), fields.next()) {

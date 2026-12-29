@@ -1,15 +1,13 @@
 //! The single-file filters, for a git without the long-running filter protocol
 //! (before 2.11) or without `filter.zippy.process`.
 
-use std::env;
 use std::io::{self, Read as _, Write as _};
-use std::path::{Path, PathBuf};
 use std::sync::atomic;
 
 use crate::document::{clean, pointer, smudge};
-use crate::integration::{filter_process, setup};
+use crate::integration::setup;
 use crate::storage::container;
-use crate::{log, util};
+use crate::{git, log, util};
 
 /// Standard input up to its end, or up to an error.
 pub fn read_stdin() -> Vec<u8> {
@@ -23,11 +21,6 @@ fn read_stdin_whole() -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     io::stdin().lock().read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-/// The working tree of `repo`; the current folder when it has none.
-fn workdir_of(repo: &git2::Repository) -> PathBuf {
-    repo.workdir().map_or_else(|| env::current_dir().unwrap_or_default(), Path::to_path_buf)
 }
 
 /// The single-file clean filter (git < 2.11, or no filter.zippy.process).
@@ -45,14 +38,14 @@ pub fn clean(file: Option<&str>) -> i32 {
             return 1;
         }
     };
-    let repo = match filter_process::discover() {
+    let repo = match git::discover() {
         Ok(repo) => repo,
         Err(err) => {
             eprintln!("git-zippy clean: failed to clean {}: {err}", util::quote(path));
             return 1;
         }
     };
-    setup::ensure_repo(&workdir_of(&repo));
+    setup::ensure_repo(&git::workdir(&repo));
     match clean::clean_bytes(&repo, path, &data) {
         Ok(out) => {
             clean::record_new_trees(&repo);
@@ -84,8 +77,8 @@ pub fn smudge(file: Option<&str>) -> i32 {
     let out = if pointer::is_pointer(&data) {
         // a panic is this document's failure too: the pointer text is written
         let result = util::guard(|| {
-            let repo = filter_process::discover()?;
-            setup::ensure_repo(&workdir_of(&repo));
+            let repo = git::discover()?;
+            setup::ensure_repo(&git::workdir(&repo));
             util::best_effort(container::fold_tracking(&repo));
             smudge::smudge_bytes(Some(&repo), path, &data)
         });

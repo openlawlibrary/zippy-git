@@ -8,8 +8,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use crate::integration::filter_process;
-use crate::util;
+use crate::{git, util};
 
 #[cfg(unix)]
 use std::mem;
@@ -161,7 +160,7 @@ pub fn write(wanted: Level, msg: &str) {
 fn tracked(path: &Path) -> Option<bool> {
     // as the filter finds its repository: GIT_DIR first
     let folder = path.parent()?;
-    let repo = filter_process::discover().ok().or_else(|| git2::Repository::discover(folder).ok())?;
+    let repo = git::discover().ok().or_else(|| git2::Repository::discover(folder).ok())?;
     let rel = folder
         .canonicalize()
         .ok()?

@@ -12,12 +12,12 @@ mod show;
 
 use std::env;
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
 use crate::compression::preflate;
+use crate::git;
 use crate::integration::filter_process;
 use crate::storage::lfs;
 use crate::util::{self, Error, Result};
@@ -241,24 +241,11 @@ fn dispatch(task: Task) -> i32 {
     })
 }
 
-/// Run git, in `cwd` if given: its exit code and what it printed.
-fn git(args: &[&str], cwd: Option<&Path>) -> (i32, String) {
-    let mut command = Command::new("git");
-    command.args(args);
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
-    match command.output() {
-        Ok(output) => (output.status.code().unwrap_or(1), String::from_utf8_lossy(&output.stdout).into_owned()),
-        Err(_) => (1, String::new()),
-    }
-}
-
 /// The top of the working tree the user is in.
 fn repo_dir() -> Option<PathBuf> {
-    let (code, out) = git(&["rev-parse", "--show-toplevel"], None);
+    let (ok, out) = git::run(&["rev-parse", "--show-toplevel"], None);
     let text = out.trim();
-    (code == 0 && !text.is_empty()).then(|| PathBuf::from(text))
+    (ok && !text.is_empty()).then(|| PathBuf::from(text))
 }
 
 /// The top of the working tree, for a command that cannot work without one.

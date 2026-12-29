@@ -2,12 +2,13 @@
 //! git that everything here needs.
 
 use std::path::PathBuf;
-use std::process::{self, Command, Output};
+use std::process;
 use std::thread;
 use std::time::{self, Duration, SystemTime};
 
 use git2::{Oid, Repository, Signature};
 
+use crate::git;
 use crate::util::{Error, Result};
 
 /// What git takes as the old value of a ref that must not exist yet.
@@ -37,24 +38,6 @@ pub fn signature(repo: &Repository) -> Result<Signature<'static>> {
     Ok(repo.signature().or_else(|_| Signature::now("git-zippy", "git-zippy@localhost"))?)
 }
 
-/// Run git with these arguments and extra environment variables.
-pub fn git(args: &[&str], env: &[(&str, &str)]) -> Result<Output> {
-    let mut command = Command::new("git");
-    command.args(args);
-    // what git says decides what happens next ("couldn't find remote ref",
-    // "non-fast-forward"): not in the user's language
-    command.env("LANGUAGE", "C").env("LC_MESSAGES", "C");
-    for (key, value) in env {
-        command.env(key, value);
-    }
-    Ok(command.output()?)
-}
-
-/// What git printed, as text.
-pub fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 /// Move `refname` from `old` to `new` only if it still is `old`.
 pub fn cas(repo: &Repository, refname: &str, new: Option<&str>, old: Option<&str>) -> bool {
     let gd = repo.path().to_string_lossy().into_owned();
@@ -64,7 +47,7 @@ pub fn cas(repo: &Repository, refname: &str, new: Option<&str>, old: Option<&str
         None => args.extend(["-d", refname, old.unwrap_or("")]),
         Some(n) => args.extend([refname, n, &old_s]),
     }
-    git(&args, &[]).is_ok_and(|output| output.status.success())
+    git::run_in_english(&args, &[]).is_ok_and(|output| output.status.success())
 }
 
 /// Runs `step` until it has moved `refname` (Some): another git command can

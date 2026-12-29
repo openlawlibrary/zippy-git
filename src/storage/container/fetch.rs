@@ -9,7 +9,8 @@ use std::{env, fs};
 
 use git2::Repository;
 
-use crate::storage::container::refs::{git, text, zippy_dir};
+use crate::git;
+use crate::storage::container::refs::zippy_dir;
 use crate::storage::container::tracking::{fold_tracking, tracking_ref};
 use crate::storage::container::trees::exists;
 use crate::storage::container::{REF, log};
@@ -84,9 +85,9 @@ fn fetch_for_tree_now(repo: &Repository, oid: &str) -> bool {
         let spec = format!("+{REF}:{}", tracking_ref(&name));
         // the fetch may replace the tracking ref: keep what it holds now
         util::best_effort(fold_tracking(repo));
-        match git(&["fetch", "--quiet", "--no-tags", &name, &spec], &[]) {
+        match git::run_in_english(&["fetch", "--quiet", "--no-tags", &name, &spec], &[]) {
             Ok(output) if !output.status.success() => {
-                let message = text(&output.stderr);
+                let message = git::text(&output.stderr);
                 log(&format!(
                     "fetching {REF} from {name} failed: {}",
                     message.trim().chars().take(200).collect::<String>()

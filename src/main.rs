@@ -69,6 +69,7 @@ static ALLOCATOR: util::Capped = util::Capped;
 mod cli;
 mod compression;
 mod document;
+mod git;
 mod integration;
 mod json;
 mod log;

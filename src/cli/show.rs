@@ -3,9 +3,10 @@
 
 use std::path::Path;
 
-use super::{VERSION, git, repo_dir};
+use super::{VERSION, repo_dir};
 use crate::compression::{preflate, profiles, zlib};
 use crate::document::pointer;
+use crate::git;
 use crate::integration::{setup, track};
 use crate::storage::container;
 use crate::util;
@@ -34,10 +35,10 @@ fn program() {
     println!("zlib        {} (built in)", zlib::zlib_version());
     println!("zlib-ng     {} (built in)", zlib::zlib_ng_version());
     println!("fallback    {} (built in)", preflate::version());
-    let (_, lfs) = git(&["lfs", "version"], None);
+    let (_, lfs) = git::run(&["lfs", "version"], None);
     println!("git-lfs     {}", if lfs.trim().is_empty() { "MISSING" } else { lfs.trim() });
     for (name, scope) in [("global", "--global"), ("local", "--local")] {
-        let (_, out) = git(&["config", scope, "--get-regexp", r"^(filter\.zippy\.|zippy\.)"], None);
+        let (_, out) = git::run(&["config", scope, "--get-regexp", r"^(filter\.zippy\.|zippy\.)"], None);
         if !out.trim().is_empty() {
             println!("config {name}:");
             for line in out.trim().lines() {
@@ -77,9 +78,9 @@ fn hooks_and_remotes(repo: &Path) {
         };
         println!("hook {name:<12} {state}");
     }
-    let (_, remotes) = git(&["remote"], Some(repo));
+    let (_, remotes) = git::run(&["remote"], Some(repo));
     for remote in remotes.split_whitespace() {
-        let (_, specs) = git(&["config", "--get-all", &format!("remote.{remote}.fetch")], Some(repo));
+        let (_, specs) = git::run(&["config", "--get-all", &format!("remote.{remote}.fetch")], Some(repo));
         let has = specs.split_whitespace().any(|spec| spec.contains(container::REF));
         println!("fetch {remote:<10} {}", if has { "container refspec present" } else { "container refspec MISSING" });
     }
@@ -87,7 +88,7 @@ fn hooks_and_remotes(repo: &Path) {
 
 /// How many parts trees each of zippy's refs holds.
 fn refs(repo: &Path) {
-    let (_, more) = git(&["for-each-ref", "--format=%(refname)", "refs/zippy-remotes/"], Some(repo));
+    let (_, more) = git::run(&["for-each-ref", "--format=%(refname)", "refs/zippy-remotes/"], Some(repo));
     let mut names = vec![container::REF.to_owned(), container::LOCAL.to_owned(), container::STAGED.to_owned()];
     names.extend(more.split_whitespace().map(str::to_owned));
     for refname in names {
