@@ -18,7 +18,15 @@ All commands run as `git zippy <command>`. The `git-zippy` binary must be on `PA
 | [`version`](#version) | Print the version |
 | [`hook`](#hook) | Entry point for the git hooks |
 
-Run with no command or an unknown one, `git zippy` prints usage and exits with status 2. `git zippy help` (or `git-zippy --help`) prints it with status 0. Every command exits with status 2 for an argument it does not take, and with status 1 when it needs a repository and is run outside one.
+`git zippy help` lists the commands, and `git zippy help <command>` or `git zippy <command> -h` prints what one takes. (`git zippy --help` looks for a manual page instead, as git does for every command; `git-zippy --help` works.)
+
+| Exit status | When |
+|---|---|
+| 0 | It worked, or help was asked for. |
+| 1 | It failed, or it needs a repository and was run outside one. |
+| 2 | The command line is wrong: no command, an unknown one, an argument it does not take or one that is missing. The message says which. |
+
+A path or pattern that starts with a hyphen goes after `--`: `git zippy checkout -- -draft.docx`.
 
 ## install
 
@@ -79,9 +87,9 @@ PATTERN filter=zippy merge=binary -text [zippy-lfs=EXTS]
 - Refuses to read or change a `.gitattributes` or `.gitignore` that is a symbolic link or not a regular file (status 1).
 - If files matching a pattern are already committed, says so and prints the [`git zippy convert`](#convert) command that stores them unpacked.
 
-Without patterns, lists every `filter=zippy` line and flags lines missing `merge=binary` or `-text`.
+The last of these options on the command line counts.
 
-Exits with status 1 outside a repository and 2 for an unknown option.
+Without patterns, lists every `filter=zippy` line and flags lines missing `merge=binary` or `-text`.
 
 ## untrack
 
@@ -89,7 +97,7 @@ Exits with status 1 outside a repository and 2 for an unknown option.
 git zippy untrack PATTERN...
 ```
 
-Removes the `filter=zippy` line for each pattern from `.gitattributes`, and says `"PATTERN" was not tracked` for a pattern that has none. Committed documents are not changed. Exits with status 2 without a pattern and 1 outside a repository.
+Removes the `filter=zippy` line for each pattern from `.gitattributes`, and says `"PATTERN" was not tracked` for a pattern that has none. Committed documents are not changed.
 
 ## checkout
 
@@ -135,7 +143,7 @@ Works outside a repository; exit status 0.
 git zippy convert [PATH...]
 ```
 
-Stages as pointers the tracked documents under `PATH` (default: the whole repository) that git holds as the documents themselves, and prints `converted  <path>` for each, then how many were staged, or `nothing to convert`. Files without `filter=zippy` and documents that are pointers already are not touched. Commit afterwards. Exit status 2 for an option it does not know, 1 outside a repository. See [How to store documents committed without zippy-git unpacked](../how-to/convert-documents-committed-without-zippy.md).
+Stages as pointers the tracked documents under `PATH` (default: the whole repository) that git holds as the documents themselves, and prints `converted  <path>` for each, then how many were staged, or `nothing to convert`. Files without `filter=zippy` and documents that are pointers already are not touched. Commit afterwards. See [How to store documents committed without zippy-git unpacked](../how-to/convert-documents-committed-without-zippy.md).
 
 Without this command such a document stays as it is while unchanged and is stored unpacked at its first edit.
 
@@ -214,7 +222,7 @@ Drops from `refs/zippy/local` the parts trees that no branch, tag, remote branch
 git zippy version
 ```
 
-Prints `git-zippy <version>`. `--version` is an alias.
+Prints `git-zippy <version>`. `git-zippy --version` and `-V` do the same.
 
 ## hook
 

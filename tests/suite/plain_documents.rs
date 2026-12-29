@@ -114,7 +114,7 @@ fn convert_refuses_options_and_needs_a_repository() {
     let (scenario, p) = pushed(Pushed::default());
     assert_eq!(p.try_run(&["zippy", "convert", "--all"]).code, 2);
     let out = scenario.at(&*scenario.dir.path).try_run(&["zippy", "convert"]);
-    assert!(out.code == 1 && out.stderr().contains("not inside a repository"), "{out}");
+    assert!(out.code == 1 && out.stderr().contains("not inside a git repository"), "{out}");
 }
 
 /// `ZIPPY_FULL_CLEAN=1` cleans everything again, plain documents too.

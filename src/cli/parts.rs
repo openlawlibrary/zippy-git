@@ -1,0 +1,72 @@
+//! The commands on the parts container: verify, sync, prune and the hooks.
+
+use std::sync::atomic;
+
+use super::filter::read_stdin;
+use super::repo_dir;
+use crate::integration::{filter_process, track};
+use crate::storage::container;
+use crate::util::{self, Result};
+
+/// The exit code of a command on the container; its error goes where the
+/// container's other messages go.
+pub fn reported(result: Result<i32>) -> i32 {
+    result.unwrap_or_else(|err| {
+        container::log(&format!("error: {err}"));
+        1
+    })
+}
+
+/// `git zippy verify`: check every pointer of `rev`, or of HEAD and the
+/// working tree.
+pub fn verify(rev: Option<&str>) -> Result<i32> {
+    let status = container::verify(&filter_process::discover()?, rev.unwrap_or("HEAD"))?;
+    Ok(if rev.is_none() && worktree_pointers() { 1 } else { status })
+}
+
+/// Name the files of the working tree that hold pointer text; whether there are any.
+fn worktree_pointers() -> bool {
+    let Some(repo) = repo_dir() else { return false };
+    let found = track::pointer_files(&repo, &[], None).unwrap_or_default();
+    for path in &found {
+        println!("POINTER TEXT  {}", util::quote(path));
+    }
+    if !found.is_empty() {
+        println!(
+            "{} document(s) in the working tree hold pointer text; restore them with: git zippy checkout",
+            found.len()
+        );
+    }
+    !found.is_empty()
+}
+
+/// `git zippy sync`: send `remote` the parts it lacks.
+pub fn sync(remote: &str) -> Result<i32> {
+    let repo = filter_process::discover()?;
+    container::SYNCING.store(true, atomic::Ordering::Relaxed);
+    container::sync_command(&repo, remote)?;
+    Ok(0)
+}
+
+/// `git zippy prune`: drop unpushed versions that nothing names any more.
+pub fn prune() -> Result<i32> {
+    let (kept, dropped) = container::prune(&filter_process::discover()?)?;
+    println!("{}: {dropped} parts tree(s) dropped, {kept} kept", container::LOCAL);
+    Ok(0)
+}
+
+/// `git zippy hook post-commit`.
+pub fn post_commit() -> Result<i32> {
+    container::post_commit(&filter_process::discover()?)?;
+    Ok(0)
+}
+
+/// `git zippy hook pre-push`: `args` are the remote's name and address, and
+/// what is pushed comes on standard input.
+pub fn pre_push(args: &[String]) -> Result<i32> {
+    let repo = filter_process::discover()?;
+    let input = String::from_utf8_lossy(&read_stdin()).into_owned();
+    let lines: Vec<String> = input.lines().map(str::to_owned).collect();
+    container::pre_push(&repo, args.first().map_or("origin", String::as_str), &lines)?;
+    Ok(0)
+}

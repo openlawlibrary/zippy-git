@@ -1,8 +1,9 @@
 //! A small JSON reader for the files built into the binary (profiles.json):
 //! objects, arrays, strings, integers, true/false/null. No floats.
 
-use crate::util::{Error, Result};
 use std::str;
+
+use crate::util::{Error, Result};
 
 /// One JSON value.
 #[derive(Debug, Clone, PartialEq)]

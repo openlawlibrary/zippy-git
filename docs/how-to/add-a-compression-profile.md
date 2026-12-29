@@ -1,6 +1,6 @@
 # How to add a compression profile
 
-Add a profile when documents from some program keep landing on the slower tiers (`deflate=`, `preflate=` in their pointers) and you know, or can find, the compressor settings that program uses. A profile is data: one entry in `src/profiles.json`. No code changes, and no pointer format change: a pointer writes the settings themselves, so every existing build can already check out documents stored with your new profile. The table is compiled into the binary, so the entry takes effect when you build.
+Add a profile when documents from some program keep landing on the slower tiers (`deflate=`, `preflate=` in their pointers) and you know, or can find, the compressor settings that program uses. A profile is data: one entry in `src/compression/profiles.json`. No code changes, and no pointer format change: a pointer writes the settings themselves, so every existing build can already check out documents stored with your new profile. The table is compiled into the binary, so the entry takes effect when you build.
 
 This guide assumes you can build the extension and run its test suite.
 
@@ -21,7 +21,7 @@ git cat-file -p :sample.docx | grep -o ' deflate=[^ ]*' | sort | uniq -c
 
 ## 2. Add the entry
 
-Append to the `profiles` list in `src/profiles.json`:
+Append to the `profiles` list in `src/compression/profiles.json`:
 
 ```json
 {"name": "acme-writer", "engine": "zlib", "level": 4, "memlevel": 8, "wbits": 15, "strategy": 0, "flush": "none",

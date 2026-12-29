@@ -2,17 +2,19 @@
 //! and errors only unless `ZIPPY_LOG=info|debug`, created on the first message.
 //! A line reads `2026-01-31 12:00:00,123 WARNING: message`.
 
-use crate::filter_process;
-use crate::util;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+use crate::integration::filter_process;
+use crate::util;
+
 #[cfg(unix)]
 use std::mem;
-use std::path::Path;
 #[cfg(unix)]
 use std::ptr;
-use std::sync::{Mutex, OnceLock};
 
 /// How serious a message is, least first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

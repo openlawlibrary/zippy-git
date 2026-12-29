@@ -83,11 +83,61 @@ cases! { works_anywhere: env => (&["env"]), version => (&["version"]) }
 fn help(option: &str) {
     let (_dir, nowhere) = outside();
     let out = nowhere.zippy(&[option]).run().check();
-    assert!(out.stdout().contains("git zippy install"), "{out}");
+    for says in ["Usage: git zippy <COMMAND>", "\n  install ", "clean, smudge, filter-process, hook"] {
+        assert!(out.stdout().contains(says), "{out}");
+    }
     assert_eq!(out.stderr(), "");
 }
 
 cases! { help: command => ("help"), long_option => ("--help"), short_option => ("-h") }
+
+/// Each command explains itself, asked either way.
+#[test]
+fn help_for_one_command() {
+    let (_dir, nowhere) = outside();
+    let commands = [
+        "install",
+        "uninstall",
+        "track",
+        "untrack",
+        "checkout",
+        "convert",
+        "env",
+        "profiles",
+        "verify",
+        "sync",
+        "prune",
+        "version",
+    ];
+    for command in commands {
+        let asked = git_zippy(&nowhere, &[command, "--help"]).check();
+        assert!(asked.stdout().contains(&format!("Usage: git zippy {command}")), "{asked}");
+        assert_eq!(asked.stdout(), git_zippy(&nowhere, &["help", command]).check().stdout());
+    }
+}
+
+/// A wrong command line is answered with what is wrong, how it should look and
+/// where to read more. Control characters in it do not reach the terminal.
+#[test]
+fn a_wrong_command_line_is_explained() {
+    let (_dir, nowhere) = outside();
+    let out = git_zippy(&nowhere, &["trakc"]);
+    assert!(out.stderr().contains("'track'") && out.stderr().contains("try 'git zippy help'"), "{out}");
+    let out = git_zippy(&nowhere, &["prune", "a\x1b[31mb"]);
+    assert!(out.stderr().contains("a\\x1b[31mb") && out.stderr().contains("Usage: git zippy prune"), "{out}");
+}
+
+/// git may call the filters for any file name; none is taken for an option.
+#[test]
+fn a_file_named_like_an_option() {
+    let (_scenario, p) = pushed(Pushed::default());
+    for name in ["--help", "-x.docx", "-"] {
+        let clean = p.zippy(&["clean", name]).input(p.read("a.docx")).run().check();
+        assert!(clean.stdout().starts_with("ZIPPY-POINTER"), "{name}: {clean}");
+        let smudge = p.zippy(&["smudge", name]).input(&clean.out).run().check();
+        assert!(smudge.out == p.read("a.docx"), "{name}");
+    }
+}
 
 /// clean refuses and prints nothing; smudge passes the pointer through and
 /// reports it.

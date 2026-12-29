@@ -94,7 +94,7 @@ fn without_git(args: &[&str], code: i32, says: &str) {
 
 cases! { without_git:
     install => (&["install"], 1, "failed; nothing more was changed"),
-    convert => (&["convert"], 1, "not inside a repository"),
+    convert => (&["convert"], 1, "not inside a git repository"),
     checkout => (&["checkout"], 1, "not inside a git repository"),
     env => (&["env"], 0, "git-lfs     MISSING"),
 }

@@ -1,20 +1,19 @@
 //! Small shared pieces: the error type, hashing, byte helpers, environment.
 
-use crate::num::{to_i64, to_u64};
-use sha2::{Digest as _, Sha256};
-use std::alloc::GlobalAlloc;
-use std::alloc::Layout;
-use std::alloc::System;
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::num::NonZero;
-use std::panic::AssertUnwindSafe;
+use std::panic::{self, AssertUnwindSafe};
 use std::str::Utf8Error;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::{env, error, fmt, io, iter, panic, process, result, thread};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::{env, error, fmt, io, iter, process, result, thread};
+
+use sha2::{Digest as _, Sha256};
+
+use crate::num::{to_i64, to_u64};
 
 /// One error type for the whole binary: a message for the user (and the log).
 #[expect(clippy::error_impl_error, reason = "It is the program's only error type, so the short name is clear")]

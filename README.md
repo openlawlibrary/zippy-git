@@ -48,12 +48,11 @@ The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides
 
 | Path | Holds |
 |---|---|
-| `src/clean.rs`, `src/smudge.rs`, `src/reuse.rs`, `src/filter_process.rs` | the filters |
-| `src/pointer.rs` | the pointer format (writer and parser) |
-| `src/profiles.rs`, `src/profiles.json` | compression profiles clean chooses from |
-| `src/deduce.rs`, `src/breaks.rs`, `src/preflate.rs` | reproducing a compressor that no profile matches |
-| `src/container.rs` | parts container, hooks, `verify`, `sync`, `prune` |
-| `src/setup.rs`, `src/track.rs`, `src/main.rs` | set-up, `.gitattributes`, the command line |
+| `src/cli/` | the command line: one file per group of commands |
+| `src/document/` | a document to parts and a pointer (`clean`), and back (`smudge`); the pointer format (`pointer`) |
+| `src/compression/` | which compressor wrote a part: known programs (`profiles`), a search (`deduce`, `breaks`), corrections (`preflate`) |
+| `src/storage/` | where parts are kept: the container in git, with its hooks, `verify`, `sync` and `prune`; Git LFS |
+| `src/integration/` | how git calls zippy: set-up, `.gitattributes`, the filter process |
 | `tests/` | the test suite and the saved documents it compares with |
 | `packaging/` | the downloads: build script, install scripts and their tests |
 

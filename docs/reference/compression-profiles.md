@@ -1,6 +1,6 @@
 # Compression profiles
 
-A profile is the compressor settings that reproduce a part's compressed bytes exactly. Each pointer records the profile of every part as [profile text](pointer-format.md#profile-text), so checkout rebuilds each part once, without searching and without a table of profiles. The table below is what clean chooses from (`src/profiles.json`, compiled into the binary and printed by `git zippy profiles`); to extend it, see [How to add a compression profile](../how-to/add-a-compression-profile.md).
+A profile is the compressor settings that reproduce a part's compressed bytes exactly. Each pointer records the profile of every part as [profile text](pointer-format.md#profile-text), so checkout rebuilds each part once, without searching and without a table of profiles. The table below is what clean chooses from (`src/compression/profiles.json`, compiled into the binary and printed by `git zippy profiles`); to extend it, see [How to add a compression profile](../how-to/add-a-compression-profile.md).
 
 ## Profiles
 
@@ -47,7 +47,7 @@ What the zip writer doesn't reproduce outside the parts' data - zip64 records, e
    - the sync-flush profiles when every part ends with a sync flush;
    - otherwise the plain profiles, tried in order of how much of the largest part each reproduces, with block breaks fitted where needed.
 2. **Otherwise, a profile per part**, largest part first: the profiles already used in the document, then every profile the stream's shape allows; exact matches before block-break fits.
-3. **Remaining parts** get a deduced compressor model (`src/deduce.rs`): zlib or zlib-ng parameters found by search, plus the flushes read from the stream.
+3. **Remaining parts** get a deduced compressor model (`src/compression/deduce.rs`): zlib or zlib-ng parameters found by search, plus the flushes read from the stream.
 4. **Parts no model reproduces** go to the fallback (preflate-rs, built in); parts it can't model get the closest model and a residual.
 
 The `PROFILE` line gives the profile most parts use; other parts carry `profile=`.

@@ -1,0 +1,432 @@
+//! Per-repository setup on the first filter run (hooks,
+//! container fetch refspec), and its removal.
+
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+use std::{env, thread};
+
+use crate::storage::container;
+use crate::util;
+
+/// Goes up when `setup_repo` or a hook changes. A repository set up by another version is set up
+/// again on its next filter run, hooks included.
+pub const SETUP_VERSION: &str = "6";
+/// The line that tells our hooks from others.
+pub const MARKER: &str = "# git-zippy hook";
+/// The hooks git zippy needs: to record new documents, and to push their parts.
+pub const HOOK_NAMES: [&str; 2] = ["post-commit", "pre-push"];
+/// Hooks that earlier versions installed; removed when found.
+pub const RETIRED_HOOKS: [&str; 2] = ["post-rewrite", "pre-auto-gc"];
+
+/// Run git in `dir`: whether it succeeded, and what it printed.
+pub fn git_in(dir: &Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new("git").args(args).current_dir(dir).output();
+    out.map(|output| (output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()))
+        .unwrap_or_default()
+}
+
+/// `text` as one word for the shell.
+pub fn sh_quote(text: &str) -> String {
+    if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"@%+=:,./-_".contains(&byte)) {
+        return text.to_owned();
+    }
+    format!("'{}'", text.replace('\'', "'\"'\"'"))
+}
+
+/// This program's path, as the hooks call it.
+pub fn exe() -> PathBuf {
+    let path =
+        env::current_exe().ok().and_then(|path| path.canonicalize().ok()).unwrap_or_else(|| PathBuf::from("git-zippy"));
+    shell_path(&path)
+}
+
+/// The path as git's shell (sh on every platform, Git for Windows' bash on
+/// Windows) takes it: on Windows without canonicalize's `\\?\` prefix and
+/// with forward slashes (`C:/Users/me`), which sh and Windows both accept.
+#[cfg(windows)]
+pub fn shell_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let plain = text
+        .strip_prefix(r"\\?\UNC\")
+        .map_or_else(|| text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(), |share| format!(r"\\{share}"));
+    PathBuf::from(plain.replace('\\', "/"))
+}
+
+/// The path as git's shell takes it: as it is.
+#[cfg(not(windows))]
+pub fn shell_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// The line that runs git zippy's part of the hook `name`.
+pub fn hook_command(name: &str) -> String {
+    // git hands pre-push the remote's name and address
+    let args = if name == "pre-push" { " \"$@\"" } else { "" };
+    format!("{} hook {name}{args}", sh_quote(&exe().to_string_lossy()))
+}
+
+/// The whole hook script `name`: git zippy's part, then git-lfs's own hook if it is there.
+pub fn hook_text(name: &str) -> String {
+    let run = hook_command(name).replace(" \"$@\"", "");
+    if name == "post-commit" {
+        return format!(
+            "#!/bin/sh\n{MARKER} (post-commit): git zippy, then git-lfs\n{run}\ncommand -v git-lfs >/dev/null 2>&1 && git lfs post-commit \"$@\"\nexit 0\n"
+        );
+    }
+    format!(
+        "#!/bin/sh\n{MARKER} (pre-push): git zippy, then git-lfs\nrefs=\"$(mktemp)\" || exit 1\ntrap 'rm -f \"$refs\"' EXIT\ncat > \"$refs\"\n{run} \"$@\" < \"$refs\" || exit 1\nif command -v git-lfs >/dev/null 2>&1; then\n  git lfs pre-push \"$@\" < \"$refs\" || exit 1\nfi\nexit 0\n"
+    )
+}
+
+/// 'missing', 'zippy', 'lfs' or 'foreign'.
+pub fn classify_hook(path: &Path) -> &'static str {
+    if !path.exists() {
+        return "missing";
+    }
+    let Ok(bytes) = fs::read(path) else { return "foreign" };
+    let body = String::from_utf8_lossy(&bytes);
+    if body.contains(MARKER) {
+        return "zippy";
+    }
+    let lines: Vec<&str> = body.lines().filter(|line| !line.trim().is_empty() && !line.starts_with('#')).collect();
+    if !lines.is_empty() && lines.iter().all(|line| line.contains("git-lfs") || line.contains("git lfs")) {
+        return "lfs";
+    }
+    "foreign"
+}
+
+/// The folder to install hooks in; None when the user keeps hooks elsewhere (`core.hooksPath`).
+pub fn hooks_dir(repo_dir: &Path) -> Option<PathBuf> {
+    if !git_in(repo_dir, &["config", "--get", "core.hooksPath"]).1.trim().is_empty() {
+        return None;
+    }
+    let path = active_hooks_dir(repo_dir)?;
+    Some(fs::canonicalize(&path).unwrap_or(path))
+}
+
+/// Install or update the hooks; `force` also replaces a hook of someone else.
+/// Returns each hook's name and what was done with it.
+pub fn install_hooks(repo_dir: &Path, force: bool) -> Vec<(String, String)> {
+    let mut result = Vec::new();
+    let Some(hdir) = hooks_dir(repo_dir) else {
+        return HOOK_NAMES
+            .iter()
+            .map(|name| {
+                ((*name).to_owned(), "skipped: core.hooksPath is set; add the git zippy hooks there by hand".to_owned())
+            })
+            .collect();
+    };
+    util::best_effort(fs::create_dir_all(&hdir));
+    for name in RETIRED_HOOKS {
+        if classify_hook(&hdir.join(name)) == "zippy" {
+            util::best_effort(fs::remove_file(hdir.join(name)));
+            result.push((name.to_owned(), "removed (no longer used)".to_owned()));
+        }
+    }
+    for name in HOOK_NAMES {
+        let path = hdir.join(name);
+        let kind = classify_hook(&path);
+        if kind == "foreign" && !force {
+            result.push((
+                name.to_owned(),
+                format!(
+                    "left alone: {} is not git-zippy's; add this line to it: {}",
+                    path.display(),
+                    hook_command(name)
+                ),
+            ));
+            continue;
+        }
+        if let Err(err) = fs::write(&path, hook_text(name)) {
+            result.push((name.to_owned(), format!("NOT installed: cannot write {}: {err}", path.display())));
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            util::best_effort(fs::set_permissions(&path, fs::Permissions::from_mode(0o755)));
+        }
+        if kind == "lfs" {
+            git_in(repo_dir, &["config", "zippy.replacedLfsHooks", "true"]);
+        }
+        let what = match kind {
+            "missing" => "installed",
+            "zippy" => "updated",
+            "lfs" => "replaced git-lfs's (ours runs it)",
+            _ => "overwritten (--force)",
+        };
+        result.push((name.to_owned(), what.to_owned()));
+    }
+    result
+}
+
+/// What makes `git fetch` also fetch the parts of `remote`'s documents.
+fn refspec(remote: &str) -> String {
+    format!("+{}:refs/zippy-remotes/{remote}/parts", container::REF)
+}
+
+/// Make a fetch from any remote bring the parts too. Returns how many remotes were missing it.
+pub fn add_refspecs(repo_dir: &Path) -> usize {
+    let mut added = 0;
+    for remote in git_in(repo_dir, &["remote"]).1.split_whitespace() {
+        let spec = refspec(remote);
+        let have = git_in(repo_dir, &["config", "--get-all", &format!("remote.{remote}.fetch")]).1;
+        if !have.split('\n').any(|line| line == spec) {
+            git_in(repo_dir, &["config", "--add", &format!("remote.{remote}.fetch"), &spec]);
+            added += 1;
+        }
+        // git logs the moves of this ref only once its log file exists
+        // (container::fold_tracking reads it)
+        if let Some(log) = git_path(repo_dir, &format!("logs/refs/zippy-remotes/{remote}/parts"))
+            && !log.exists()
+            && !remote.contains("..")
+        {
+            util::best_effort(
+                fs::create_dir_all(log.parent().unwrap_or(repo_dir))
+                    .and_then(|()| OpenOptions::new().create(true).append(true).open(&log)),
+            );
+        }
+    }
+    added
+}
+
+/// refs/zippy/staged and refs/zippy/local hold versions that were never
+/// pushed, staged ones included. A fetch from this clone must not be served
+/// them (git serves every ref it is not told to hide).
+const HIDDEN: [&str; 2] = [container::STAGED, container::LOCAL];
+
+/// Tell git not to serve `HIDDEN`; false when the config could not be written.
+fn hide_private_refs(repo_dir: &Path) -> bool {
+    let hidden = || git_in(repo_dir, &["config", "--local", "--get-all", "transfer.hideRefs"]).1;
+    // another git command can hold the config file for a moment
+    for _ in 0..5 {
+        let have = hidden();
+        let missing: Vec<&str> =
+            HIDDEN.into_iter().filter(|refname| !have.lines().any(|line| line == *refname)).collect();
+        if missing.is_empty() {
+            return true;
+        }
+        for refname in missing {
+            git_in(repo_dir, &["config", "--local", "--add", "transfer.hideRefs", refname]);
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    let have = hidden();
+    HIDDEN.into_iter().all(|refname| have.lines().any(|line| line == refname))
+}
+
+/// Set the repository up (hooks, fetch, config). Returns what was done, by name.
+pub fn setup_repo(repo_dir: &Path, force: bool) -> Vec<(String, String)> {
+    let mut report = install_hooks(repo_dir, force);
+    report.push(("refspecs".into(), format!("{} added", add_refspecs(repo_dir))));
+    let hidden = hide_private_refs(repo_dir);
+    ignore_logs(repo_dir);
+    // not marked as set up while the refs of unpushed versions are served:
+    // the next git zippy run tries again
+    if hidden {
+        git_in(repo_dir, &["config", "zippy.setup", SETUP_VERSION]);
+    } else {
+        report.push(("transfer.hideRefs".into(), "NOT set; will be tried again".into()));
+    }
+    git_in(repo_dir, &["config", "zippy.exe", &exe().to_string_lossy()]);
+    record_hooks_state(repo_dir);
+    report
+}
+
+/// The filters' logs are written into the working tree; `git add -A` must
+/// not pick them up. A line in this clone's own exclude file, nothing the
+/// repository shares.
+fn ignore_logs(repo_dir: &Path) {
+    const LINE: &str = "zippy_*.log";
+    let Some(path) = git_path(repo_dir, "info/exclude") else { return };
+    // only a regular file (or none yet), and never through a link
+    if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file() || meta.len() > (1 << 20)) {
+        return;
+    }
+    let have = fs::read_to_string(&path).unwrap_or_default();
+    if have.lines().any(|line| line.trim() == LINE) {
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        util::best_effort(fs::create_dir_all(dir));
+    }
+    let sep = if have.is_empty() || have.ends_with('\n') { "" } else { "\n" };
+    util::best_effort(fs::write(&path, format!("{have}{sep}{LINE}\n")));
+}
+
+/// The path git gives `name`, a file or folder of the git dir.
+fn git_path(repo_dir: &Path, name: &str) -> Option<PathBuf> {
+    let said = git_in(repo_dir, &["rev-parse", "--git-path", name]).1;
+    let path = said.trim();
+    if path.is_empty() { None } else { Some(repo_dir.join(path)) }
+}
+
+/// Where git looks for this repository's hooks (core.hooksPath or .git/hooks).
+fn active_hooks_dir(repo_dir: &Path) -> Option<PathBuf> {
+    git_path(repo_dir, "hooks")
+}
+
+/// The hooks that do not run git zippy, whoever wrote them: ours carry the
+/// marker; another tool's (husky, pre-commit, a hand-written one) counts
+/// once it calls `git zippy hook <name>` / `git-zippy hook <name>`.
+pub fn inactive_hooks(repo_dir: &Path) -> Vec<&'static str> {
+    let hooks = active_hooks_dir(repo_dir);
+    HOOK_NAMES
+        .iter()
+        .copied()
+        .filter(|name| {
+            let body = hooks
+                .as_ref()
+                .and_then(|dir| fs::read(dir.join(name)).ok())
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            !(body.contains("zippy") && body.contains(&format!("hook {name}")))
+        })
+        .collect()
+}
+
+/// Look at the hooks again and keep the answer in the config. Returns the missing ones.
+fn record_hooks_state(repo_dir: &Path) -> Vec<&'static str> {
+    let missing = inactive_hooks(repo_dir);
+    let value = if missing.is_empty() { "ok".to_owned() } else { format!("missing:{}", missing.join(",")) };
+    git_in(repo_dir, &["config", "zippy.hooks", &value]);
+    missing
+}
+
+/// Called when clean stored new documents: without the hooks nothing
+/// publishes their parts, so say it every time, with the way out.
+pub fn warn_if_hooks_inactive(repo_dir: &Path) {
+    if git_in(repo_dir, &["config", "--get", "zippy.hooks"]).1.trim() == "ok" {
+        return;
+    }
+    // looked at again each time: the hooks may have been added since
+    let missing = record_hooks_state(repo_dir);
+    if missing.is_empty() {
+        return;
+    }
+    let lines: Vec<String> = missing.iter().map(|n| format!("\n[zippy]     {n}: {}", hook_command(n))).collect();
+    eprintln!(
+        "[zippy] warning: git zippy's hooks do not run in this repository ({}), so 'git push' will not publish\n\
+         [zippy]   the parts of the documents you add, and nobody else could check them out.\n\
+         [zippy]   Add these lines to the hooks git runs here (pre-push before anything that reads its input):{}\n\
+         [zippy]   Until then, after every push run: git zippy sync <remote>",
+        if git_in(repo_dir, &["config", "--get", "core.hooksPath"]).1.trim().is_empty() {
+            "another tool's hooks are in place"
+        } else {
+            "core.hooksPath is set"
+        },
+        lines.concat()
+    );
+}
+
+/// Called by clean and smudge: set the repository up once. Never fails.
+pub fn ensure_repo(repo_dir: &Path) {
+    // The hooks name this binary by its path. After an upgrade into another
+    // folder they would call a binary that is gone: post-commit would do
+    // nothing and pre-push would refuse every push. So the path is part of
+    // "set up": the first filter run of the new binary rewrites the hooks.
+    let have = git_in(repo_dir, &["config", "--get-regexp", r"^zippy\.(setup|exe)$"]).1;
+    let value = |key: &str| have.lines().find_map(|line| line.strip_prefix(key).map(|value| value.trim().to_owned()));
+    if value("zippy.setup ").as_deref() == Some(SETUP_VERSION)
+        && value("zippy.exe ").is_some_and(|path| path == exe().to_string_lossy())
+    {
+        return;
+    }
+    let report = setup_repo(repo_dir, false);
+    let notes: Vec<String> = report
+        .iter()
+        .filter(|(_, done)| {
+            !(done.starts_with("installed")
+                || done.starts_with("updated")
+                || done.starts_with("replaced")
+                || done.starts_with("0 "))
+        })
+        .map(|(what, done)| format!("\n[zippy]   {what}: {done}"))
+        .collect();
+    eprintln!("[zippy] set up this repository (hooks, container fetch){}", notes.concat());
+}
+
+/// Undo `setup_repo`. Returns what was done, by name; the documents' parts stay.
+pub fn remove_repo(repo_dir: &Path) -> Vec<(String, String)> {
+    let mut result = Vec::new();
+    let hooks = hooks_dir(repo_dir);
+    let mut removed_ours = false;
+    for name in HOOK_NAMES.into_iter().chain(RETIRED_HOOKS) {
+        let there = hooks.as_ref().map(|folder| folder.join(name)).filter(|path| path.exists());
+        let what = match there {
+            Some(path) if classify_hook(&path) == "zippy" => {
+                util::best_effort(fs::remove_file(path));
+                removed_ours = true;
+                "removed"
+            }
+            Some(_) => "not ours, left alone",
+            None if RETIRED_HOOKS.contains(&name) => continue,
+            None => "none",
+        };
+        result.push((name.to_owned(), what.to_owned()));
+    }
+    for remote in git_in(repo_dir, &["remote"]).1.split_whitespace() {
+        git_in(
+            repo_dir,
+            &["config", "--fixed-value", "--unset-all", &format!("remote.{remote}.fetch"), &refspec(remote)],
+        );
+    }
+    git_in(repo_dir, &["config", "--unset", "zippy.setup"]);
+    git_in(repo_dir, &["config", "--unset", "zippy.exe"]);
+    git_in(repo_dir, &["config", "--unset", "zippy.hooks"]);
+    result.push(("refspecs".into(), "removed".into()));
+    // transfer.hideRefs stays: the refs below stay too, and stay private
+    let held: Vec<&str> = HIDDEN
+        .into_iter()
+        .filter(|refname| git_in(repo_dir, &["rev-parse", "--verify", "--quiet", refname]).0)
+        .collect();
+    if removed_ours && !held.is_empty() {
+        result.push((
+            "unpushed".into(),
+            format!(
+                "{} still hold(s) document versions that were never pushed; nothing stops 'git push --mirror' \
+                 from publishing them now. To drop them: git update-ref -d <ref>",
+                held.join(" and ")
+            ),
+        ));
+    }
+    let lfs_in_use = uses_lfs(repo_dir);
+    git_in(repo_dir, &["config", "--unset", "zippy.replacedLfsHooks"]);
+    // Our hooks ran git-lfs's (and may have replaced them at install): a
+    // repository that uses LFS must not be left without its pre-push hook,
+    // or pushes stop uploading LFS objects.
+    if removed_ours && lfs_in_use {
+        let restored = Command::new("git").args(["lfs", "update"]).current_dir(repo_dir).output();
+        result.push((
+            "git-lfs".into(),
+            match restored {
+                Ok(output) if output.status.success() => "its hooks restored (git lfs update)".into(),
+                _ => "this repository uses LFS and its hooks could NOT be restored; run: git lfs update".into(),
+            },
+        ));
+    }
+    result
+}
+
+/// Whether git-lfs itself is in use here (its hooks must exist once ours
+/// are gone): install replaced git-lfs's hooks, or .gitattributes has LFS
+/// files. Parts that zippy alone put in LFS (zippy-lfs) do not count:
+/// without zippy nothing pushes those.
+fn uses_lfs(repo_dir: &Path) -> bool {
+    if git_in(repo_dir, &["config", "--get", "zippy.replacedLfsHooks"]).1.trim() == "true" {
+        return true;
+    }
+    // as track does: not through a link a commit put there, and not a
+    // device or pipe; a real .gitattributes is far below the limit
+    let path = repo_dir.join(".gitattributes");
+    if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= 16 << 20) {
+        return false;
+    }
+    fs::read(&path)
+        .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).split_whitespace().any(|word| word == "filter=lfs"))
+}
+
+#[cfg(test)]
+mod tests;

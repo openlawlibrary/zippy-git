@@ -53,7 +53,10 @@ fn unknown_option() {
     let before = repo.git(&["config", "--global", "--list"]);
     let out = repo.try_run(&["zippy", "install", "--python", "no-such-python"]);
     assert_eq!(out.code, 2, "{out}");
-    assert!(out.stderr().contains("unknown argument") && out.stderr().contains("usage:"), "{out}");
+    assert!(
+        out.stderr().contains("unexpected argument '--python'") && out.stderr().contains("Usage: git zippy install"),
+        "{out}"
+    );
     assert_eq!(repo.git(&["config", "--global", "--list"]), before);
 }
 
@@ -88,6 +91,7 @@ cases! { track_line:
     some_extensions => ("", &["--lfs=.PNG, gif,"], "BASE zippy-lfs=png,gif"),
     no_extension => ("", &["--lfs="], "BASE"),
     the_last_option_counts => ("", &["--lfs", "--no-lfs"], "BASE"),
+    the_last_option_counts_again => ("", &["--no-lfs", "--lfs=gif", "--lfs"], "BASE zippy-lfs=jpg,jpeg,png"),
     two_lines_become_one => ("*.docx diff=word eol=lf\n*.txt text\n*.docx diff=other text\n", &[], "BASE eol=lf diff=other\n*.txt text"),
 }
 

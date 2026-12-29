@@ -1,7 +1,6 @@
+use std::{io, panic, str};
+
 use super::*;
-use std::io;
-use std::panic;
-use std::str;
 
 #[test]
 fn a_suggested_command_is_safe_in_the_shell_it_is_pasted_into() {

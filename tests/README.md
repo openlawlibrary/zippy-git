@@ -2,7 +2,7 @@
 
 The tests run the finished program the way a user does, through `git` and `git zippy`, and read the results back the same way. They need nothing but Rust, git and git-lfs.
 
-Unit tests are in `src/<module>/tests.rs`. They are for what a user cannot reach through git, or only with a very unusual document: the searches in `deduce` and `breaks`, the pointer parser, damaged zip structures. Everything else belongs in the suite.
+Unit tests are in `src/`, each in a `tests.rs` in the folder of its module. They are for what a user cannot reach through git, or only with a very unusual document: the searches in `deduce` and `breaks`, the pointer parser, damaged zip structures. Everything else belongs in the suite.
 
 ```bash
 cargo suite                    # every test, one to two minutes on Linux, about 17 on Windows

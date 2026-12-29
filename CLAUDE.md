@@ -52,13 +52,13 @@ All of clippy's rules are on. The few that are off for the whole program are lis
 
 The test suite has the `pedantic` rules on; its exceptions are in `tests/suite/main.rs`.
 
-The tests are described in `tests/README.md`. They run the finished program. Unit tests, for what git cannot reach, are in `src/<module>/tests.rs`, apart from the code so that coverage counts only the program.
+The tests are described in `tests/README.md`. They run the finished program. Unit tests, for what git cannot reach, are in a `tests.rs` in the folder of their module, apart from the code so that coverage counts only the program.
 
 - `cargo suite` builds with `--features fault-injection` into `target-test`, so that tests can make zippy fail on purpose. `git-zippy version` then says `(test build: fault injection)`. Never ship that one.
 - Run it a second time with `ZIPPY_TEST_AUTOCRLF=true`. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
 - Cover every change with a test, and see that test fail without the change.
 
-Last full results (2026-12-29): Linux 598 passed, with `core.autocrlf` false and true; Windows 569, with true (29 tests need Linux); unit tests 95 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
+Last full results (2026-12-29): Linux 602 passed, with `core.autocrlf` false and true; Windows 573, with true (29 tests need Linux); unit tests 98 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
 
 ## 3. Rules that must hold
 
@@ -83,7 +83,7 @@ Last full results (2026-12-29): Linux 598 passed, with `core.autocrlf` false and
 | Log files | In the working tree, where people see them; not in `.git/`. |
 | Uninstall | Prints how to clean other repositories by hand; no list of repositories is kept. |
 | Plain documents in history | Left as they are until edited; `git zippy convert` on request. |
-| Checkout threads | On by default, up to 8 (`ZIPPY_JOBS`). Parts that documents share are read and compressed once per command (`src/reuse.rs`). What is left is unpacking and compressing, and libgit2's process-wide lock on pack files; only worker processes would avoid the lock (about 15% more, not done). |
+| Checkout threads | On by default, up to 8 (`ZIPPY_JOBS`). Parts that documents share are read and compressed once per command (`src/document/reuse.rs`). What is left is unpacking and compressing, and libgit2's process-wide lock on pack files; only worker processes would avoid the lock (about 15% more, not done). |
 | `git zippy verify REV` | Reads today's `.gitattributes`, not those of REV. |
 | Performance | No faster clean was found that keeps the pointers. The cost is the compressor search in documents no profile matches. On Windows, antivirus scanning of new files adds as much again. |
 
