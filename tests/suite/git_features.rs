@@ -1,6 +1,6 @@
 //! git features the other tests do not reach: other ways to clone, linked
 //! worktrees, revert and restore, archive, file modes and symlinks, bisect,
-//! sparse checkout, and zippy's environment variables set to nonsense. The
+//! sparse checkout, patches and bundles, and zippy's environment variables set to nonsense. The
 //! working tree always holds the exact bytes, and what is pushed checks out.
 
 use crate::data_safety::worktree;
@@ -189,13 +189,10 @@ fn odd_environment_value(name: &str, value: &str) {
 
 cases! { odd_environment_value:
     jobs => ("ZIPPY_JOBS", "abc"),
-    delay_min => ("ZIPPY_DELAY_MIN", "-5"),
-    threads => ("ZIPPY_THREADS", "0"),
-    delay_memory => ("ZIPPY_DELAY_MEMORY", "junk"),
+    no_jobs => ("ZIPPY_JOBS", "0"),
+    fewer_than_none => ("ZIPPY_JOBS", "-5"),
     log => ("ZIPPY_LOG", "nonsense"),
     full_clean => ("ZIPPY_FULL_CLEAN", "maybe"),
-    strict => ("ZIPPY_STRICT", "1"),
-    cache => ("ZIPPY_CACHE", "1"),
 }
 
 /// `ZIPPY_LOG=debug` where the log cannot be written: the filter still works.
@@ -251,4 +248,67 @@ fn sparse_checkout() {
     fresh.run(&["sparse-checkout", "disable"]);
     assert!(fresh.read("out/c.docx") == p.read("out/c.docx"));
     checks::worktree(&fresh);
+}
+
+/// The last commit as `git format-patch` writes it, and applied by `git am`.
+#[track_caller]
+fn send_last_commit(from: &Client, to: &Client) -> Output {
+    let patch = from.run(&["format-patch", "-1", "--stdout"]).out;
+    to.cmd(&["am", "-q"]).input(patch).run().check()
+}
+
+/// A patch holds the pointer only. The parts were pushed with a branch, so the
+/// receiver's zippy fetches them.
+#[test]
+fn patch_after_a_push() {
+    let (scenario, p) = pushed(Pushed::default());
+    let bob = scenario.clone("bob");
+    p.create_branch("change");
+    p.edit_and_commit("a.docx", "sent by mail");
+    p.push();
+    send_last_commit(&p, &bob);
+    assert!(bob.read("a.docx") == p.read("a.docx"));
+    checks::worktree(&bob);
+    bob.push();
+    checks::fresh_clone(&scenario);
+}
+
+/// The parts are only at the sender's: the commit arrives, its document is
+/// reported and cannot be pushed. After the sender's push it is restored.
+#[test]
+fn patch_before_the_push() {
+    let (scenario, p) = pushed(Pushed::default());
+    let bob = scenario.clone("bob");
+    p.create_branch("change");
+    p.edit_and_commit("a.docx", "sent by mail");
+    let said = send_last_commit(&p, &bob).stderr();
+    assert!(said.contains("a.docx: parts tree") && said.contains("git zippy checkout"), "{said}");
+    checks::holds_pointer_text(&bob, "a.docx");
+    let refused = bob.push_rejected(&["main"]);
+    assert!(refused.output.stderr().contains("not pushing"), "{}", refused.output);
+
+    p.push();
+    bob.run(&["zippy", "checkout"]);
+    checks::worktree(&bob);
+    bob.push();
+    checks::fresh_clone(&scenario);
+}
+
+/// No shared remote is needed when a bundle brings the unpushed parts along.
+#[test]
+fn bundle_with_the_parts() {
+    let (scenario, p) = pushed(Pushed::default());
+    let bob = scenario.clone("bob");
+    p.edit_and_commit("a.docx", "sent as a file");
+    let file = p.path.with_extension("bundle").to_string_lossy().into_owned();
+    p.run(&["bundle", "create", "-q", &file, "main", "refs/zippy/local"]);
+    bob.offline(|| {
+        bob.run(&["fetch", "-q", &file, "refs/zippy/local:refs/zippy/from-bundle"]);
+        bob.run(&["pull", "-q", &file, "main"]);
+        checks::worktree(&bob);
+    });
+    bob.push();
+    bob.run(&["update-ref", "-d", "refs/zippy/from-bundle"]);
+    checks::survives_gc(&bob, &[]);
+    checks::fresh_clone(&scenario);
 }

@@ -278,8 +278,9 @@ fn pointer_that_cannot_be_rebuilt() {
     let model = text.split_whitespace().find(|w| w.starts_with("deflate=")).unwrap();
     refuses("deduced.docx", &format!(" {model}"), "", "nothing says how it was compressed");
     // a part preflate describes: by another version of it, and damaged
-    p.write("fallback.docx", p.read("deduced.docx"));
-    p.cmd(&["add", "fallback.docx"]).env("ZIPPY_DEDUCE", "0").run().check();
+    let tune = Some([5, 7, 90, 21]);
+    p.write("fallback.docx", zip::raw_zip(&documents::base_entries(zip::Deflate { tune, ..zip::DEFLATE })));
+    p.run(&["add", "fallback.docx"]);
     refuses(
         "fallback.docx",
         "FALLBACK preflate-rs/",

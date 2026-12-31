@@ -14,8 +14,6 @@ enum Mode {
     Delayed,
     /// The same, every document in a temporary file instead of in memory.
     Spill,
-    /// Rebuilt in several processes (`ZIPPY_POOL`).
-    Processes,
     /// One process per document: a configuration without
     /// filter.zippy.process.
     Single,
@@ -27,11 +25,9 @@ fn use_mode(scenario: &Scenario, mode: Mode) {
         origin.set_env("ZIPPY_JOBS", "1");
     } else {
         origin.set_env("ZIPPY_JOBS", "4");
-        origin.set_env("ZIPPY_DELAY_MIN", "0");
     }
     match mode {
         Mode::Spill => origin.set_env("ZIPPY_DELAY_MEMORY", "0"),
-        Mode::Processes => origin.set_env("ZIPPY_POOL", "process"),
         Mode::Single => scenario.single_filter(),
         _ => {}
     }
@@ -68,8 +64,8 @@ fn many_documents(mode: Mode) {
 cases! { many_documents:
     process => (Mode::Process),
     delayed => (Mode::Delayed),
+    #[cfg_attr(not(feature = "fault-injection"), ignore = "needs --features fault-injection")]
     spill => (Mode::Spill),
-    processes => (Mode::Processes),
     single => (Mode::Single),
 }
 
@@ -116,8 +112,8 @@ fn failed_documents_do_not_stop_the_others(mode: Mode) {
 cases! { failed_documents_do_not_stop_the_others:
     process => (Mode::Process),
     delayed => (Mode::Delayed),
+    #[cfg_attr(not(feature = "fault-injection"), ignore = "needs --features fault-injection")]
     spill => (Mode::Spill),
-    processes => (Mode::Processes),
     single => (Mode::Single),
 }
 

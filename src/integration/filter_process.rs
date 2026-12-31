@@ -8,7 +8,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, Builder};
+use std::thread::Builder;
 use std::time::Duration;
 use std::{process, result, str};
 
@@ -16,30 +16,17 @@ use git2::Repository;
 
 use crate::document::{clean, pointer, smudge};
 use crate::integration::setup;
-use crate::limits;
-use crate::num::{to_i64, to_u64, to_usize};
+use crate::num::{to_i64, to_usize};
 use crate::storage::container;
 use crate::text;
 use crate::threads;
-use crate::util::{self, Error, Result, env_int};
+use crate::util::{self, Error, Result};
 use crate::{git, log};
 
 /// The most bytes git accepts in one packet.
 const MAX_PKT_DATA: usize = 65516;
 /// Finished documents kept in memory until git asks for them; more go to files.
-const MEMORY_BUDGET: i64 = 256 << 20;
-/// Rebuilding even small documents in parallel is faster from ten on, and no
-/// slower for one (measured with 1, 10, 100 and 20,000 documents).
-const DELAY_MIN_BYTES: i64 = 0;
-/// More threads made a checkout of 20,000 documents slower on 12 CPUs:
-/// they wait for libgit2's lock on the pack files.
-const MAX_DEFAULT_JOBS: usize = 8;
-
-/// How many threads rebuild documents unless `ZIPPY_JOBS` says otherwise.
-fn default_jobs() -> i64 {
-    to_i64(thread::available_parallelism().map_or(1, |n| n.get().min(MAX_DEFAULT_JOBS)))
-}
-
+const MEMORY_BUDGET: u64 = 256 << 20;
 /// One packet of git's pkt-line format.
 enum Pkt {
     /// Its content.
@@ -179,8 +166,8 @@ struct Held {
     spilled: usize,
 }
 
-/// Pointer text of delayed documents may take this much even when the
-/// result budget is set lower (`ZIPPY_DELAY_MEMORY=0` spills every result).
+/// Pointer text of delayed documents may take this much even when a test
+/// sets the budget lower (0 writes every finished document to a file).
 const PENDING_MIN: i64 = 64 << 20;
 
 /// Where a finished document is.
@@ -300,59 +287,6 @@ impl Worker {
     }
 }
 
-/// The bytes of all parts in `tree`, or some number of at least `limit`.
-fn parts_size(repo: &Repository, odb: &git2::Odb, tree: &git2::Tree, limit: u64) -> Result<u64> {
-    let mut left = limits::MAX_PARTS;
-    parts_size_at(repo, odb, tree, limit, 0, &mut left, &mut HashMap::new())
-}
-
-/// `known`: sizes of the blobs and of the subtrees walked to their end. A
-/// tree that lists one subtree many times costs one walk (a quarter of a
-/// million object reads took over a minute on Windows).
-fn parts_size_at(
-    repo: &Repository,
-    odb: &git2::Odb,
-    tree: &git2::Tree,
-    limit: u64,
-    depth: usize,
-    left: &mut usize,
-    known: &mut HashMap<git2::Oid, u64>,
-) -> Result<u64> {
-    // no parts tree is this deep or has this many entries; the rebuild itself
-    // decides what to do with one that is
-    if depth > limits::MAX_NAME_DEPTH + 4 {
-        return Ok(0);
-    }
-    let mut total = 0_u64;
-    for entry in tree {
-        if *left == 0 {
-            break;
-        }
-        if let Some(size) = known.get(&entry.id()) {
-            total = total.saturating_add(*size);
-        } else if entry.filemode() == 0o040_000 {
-            *left -= 1;
-            let before = *left;
-            let want = limit.saturating_sub(total);
-            let size = parts_size_at(repo, odb, &repo.find_tree(entry.id())?, want, depth + 1, left, known)?;
-            // whole only when neither limit cut the walk short
-            if size < want && (*left > 0 || before == 0) && depth < limits::MAX_NAME_DEPTH + 4 {
-                known.insert(entry.id(), size);
-            }
-            total = total.saturating_add(size);
-        } else {
-            *left -= 1;
-            let size = to_u64(odb.read_header(entry.id())?.0);
-            known.insert(entry.id(), size);
-            total = total.saturating_add(size);
-        }
-        if total >= limit {
-            break;
-        }
-    }
-    Ok(total)
-}
-
 /// The conversation with one git command.
 struct Filter<R: Read, W: Write> {
     /// git's requests.
@@ -377,8 +311,6 @@ struct Filter<R: Read, W: Write> {
     failures: Vec<(String, String)>,
     /// Whether git can wait for documents.
     can_delay: bool,
-    /// Documents with fewer bytes of parts than this are rebuilt at once.
-    delay_min: i64,
     /// Finished documents, kept until git collects them.
     results: Arc<Results>,
 }
@@ -489,7 +421,7 @@ impl<R: Read, W: Write> Filter<R, W> {
         // queued) until git collects it, and git collects after sending
         // every request: past the budget documents are rebuilt at once.
         let room = self.pending_bytes + 2 * to_i64(data.len()) <= self.results.budget.max(PENDING_MIN);
-        if can_delay && self.can_delay && room && !path.contains('\u{FFFD}') && self.worth_delaying(&data) {
+        if can_delay && self.can_delay && room && !path.contains('\u{FFFD}') && self.parts_are_here(&data) {
             let pool = match self.pool.take() {
                 Some(pool) => pool,
                 None => Pool::new(self.jobs, &self.results, self.repo.path())?,
@@ -517,14 +449,12 @@ impl<R: Read, W: Write> Filter<R, W> {
         self.success(pointer)
     }
 
-    /// Whether the document's parts are large enough for the background.
-    fn worth_delaying(&self, data: &[u8]) -> bool {
-        let Some(text) = pointer::tree_of_pointer(data) else { return false };
-        let Ok(oid) = git2::Oid::from_str(&text) else { return false };
-        let Ok(tree) = self.repo.find_tree(oid) else { return false };
-        let Ok(odb) = self.repo.odb() else { return false };
-        let limit = to_u64(self.delay_min.max(0));
-        parts_size(&self.repo, &odb, &tree, limit).is_ok_and(|start| start >= limit)
+    /// Whether the document's parts tree is in this repository. One that has to
+    /// be fetched first is rebuilt at once, and its fetch brings those of the others.
+    fn parts_are_here(&self, data: &[u8]) -> bool {
+        pointer::tree_of_pointer(data)
+            .and_then(|text| git2::Oid::from_str(&text).ok())
+            .is_some_and(|oid| self.repo.find_tree(oid).is_ok())
     }
 
     /// Tell git which delayed documents are finished.
@@ -637,14 +567,14 @@ pub fn main() -> i32 {
         setup::ensure_repo(&git::workdir(&repo));
         let results = Arc::new(Results {
             git_dir: sweep_spills(repo.path()),
-            budget: env_int("ZIPPY_DELAY_MEMORY", MEMORY_BUDGET),
+            budget: to_i64(to_usize(util::test_limit("ZIPPY_DELAY_MEMORY", MEMORY_BUDGET))),
             state: Mutex::default(),
         });
         let mut filter = Filter {
             input: reader,
             output: writer,
             repo,
-            jobs: to_usize(env_int("ZIPPY_JOBS", default_jobs()).max(1)),
+            jobs: threads::jobs(),
             pool: None,
             delayed: HashSet::new(),
             ready: HashMap::new(),
@@ -652,7 +582,6 @@ pub fn main() -> i32 {
             pending_bytes: 0,
             failures: Vec::new(),
             can_delay: false,
-            delay_min: env_int("ZIPPY_DELAY_MIN", DELAY_MIN_BYTES),
             results,
         };
         let result = filter.run();
@@ -668,6 +597,3 @@ pub fn main() -> i32 {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

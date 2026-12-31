@@ -94,7 +94,7 @@ pub fn uninstall(local: bool) -> i32 {
              1. cd <the repository>\n  \
              2. git zippy uninstall --local\n  \
              or, once git-zippy itself is gone, delete .git/hooks/pre-push and .git/hooks/post-commit there \
-             if their second line starts with '# git-zippy hook' (a push fails while they call a program that is not installed)"
+             if their second line starts with '# git-zippy hook' (until then every push stops and says so)"
         );
     }
     0

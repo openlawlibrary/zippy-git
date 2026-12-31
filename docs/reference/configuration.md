@@ -39,18 +39,9 @@ Each repository gets these on its first filter run, or when `git zippy install` 
 |---|---|---|
 | `ZIPPY_FULL_CLEAN` | unset | When set (not empty), clean always unpacks the document, instead of keeping the index's pointer for unchanged bytes or leaving a document committed as itself alone. |
 | `ZIPPY_LOG` | unset (warnings and errors only) | `info` or `debug`: write detail to the log files. |
-| `ZIPPY_VERIFY_CLEAN` | unset (on) | `0`: skip the rebuild check clean runs on every new pointer (rebuild from the stored parts, compare the sha256). With the check, a pointer that would not check out is replaced by one that stores the document whole. |
-| `ZIPPY_GC_WAIT_MS` | `2000` | How long the hook waits before pushing the container again when git-lfs reported an object as missing that a running `git gc` had just packed (multiplied by the attempt number; 3 attempts). |
-| `ZIPPY_MAX_UNPACKED_MB` | `1024` | The most plain bytes clean unpacks from one document. Entries past it are stored as their packed bytes (`opaque=1`), so the document still checks out byte for byte; it only stores less efficiently. A checkout reads at most 4 GiB of parts for one document, or this value if larger. |
-| `ZIPPY_MAX_SEARCH_MB` | `128` | The most plain bytes of one document's parts that clean searches for the compressor that wrote them (parts no profile reproduces; the largest of 20,187 real documents needs 21 MB). Parts are taken largest first; one that no longer fits is not searched and is stored by the next tier (preflate corrections, or a residual), so the document still checks out byte for byte. It is part of what decides a pointer: set it the same on every machine that adds documents, or not at all. |
-| `ZIPPY_PREFLATE_MAX_MB` | `256` | A part stored with preflate corrections larger than 1 KiB is rebuilt in a child process (`git-zippy preflate-recreate`, the same binary) that may allocate this much, plus 32 times the part's size (at most 1 GiB for that share). Past it the document keeps its pointer text and is reported. Raise it only for a document you trust that says it needs more. |
-| `ZIPPY_THREADS` | number of CPUs | Threads for work inside one document: the search for a deduced compressor, preflate, and compressing the parts of a document of 256 KiB or more at checkout. `1`: serial. |
-| `ZIPPY_JOBS` | number of CPUs, at most 8 | Threads that rebuild documents at checkout (git's delayed checkout). Each works serially inside its document. Documents with more than 64 MiB of parts are rebuilt one at a time. `1`: one document after another, with less memory. |
-| `ZIPPY_DELAY_MIN` | `0` | Bytes of parts below which a document is never rebuilt in parallel. |
-| `ZIPPY_DELAY_MEMORY` | `268435456` (256 MiB) | Bytes of finished parallel rebuilds kept in memory; past it they wait in `.git/zippy-delayed-<pid>/`. Also the most pointer text held for delayed documents (at least 64 MiB); past it documents are rebuilt at once. |
-| `ZIPPY_CACHE` | unset (off) | `1`: clean keeps the result of the search for a deduced compressor per part in `.git/zippy/deduce/`, so an unchanged part of a new version is not searched again. Pointers do not depend on it. |
-| `ZIPPY_DEDUCE` | unset (on) | `0`: clean skips the search for a deduced compressor; such parts go to the fallback. This changes the pointers clean writes. |
-| `ZIPPY_STRICT` | unset (off) | `1`: libgit2 re-hashes every object it reads and checks that every object a new tree names exists. Off by default, as in git itself. |
+| `ZIPPY_JOBS` | number of CPUs; for documents at checkout at most 8 | How many threads zippy-git uses. A checkout rebuilds that many documents at a time (git's delayed checkout), each on one thread; documents with more than 64 MiB of parts are rebuilt one at a time. Adding a document uses the threads inside it, for the compressor search and the fallback. `1`: no threads, and the least memory. |
+
+The limits on memory and work are fixed, because some of them decide what a pointer says, and that has to be the same on every machine. [The pointer format](pointer-format.md#limits) lists them.
 
 Set internally, don't set them: `ZIPPY_PARTS_SYNC` (while the container is pushed, so the `pre-push` hook does not run again), `ZIPPY_FETCH_NOW` (by `git zippy checkout`), `ZIPPY_CONVERT_PLAIN` (by `git zippy convert`).
 
@@ -82,10 +73,9 @@ Hooks call the binary by its absolute path, and git-lfs's hook only when `git-lf
 | `.git/zippy/verified` | The pointers this clone has seen rebuild their document (20 bytes each). clean keeps the index's pointer for an unchanged document only when it is listed, or after rebuilding the document from it once. Safe to delete. |
 | `.git/zippy/folded` | The remote containers already copied into `refs/zippy/parts`. Safe to delete. |
 | `.git/zippy/fetched` | Single-file filters only (git older than 2.11, or no `filter.zippy.process`). Its time says when a container fetch last failed to bring a parts tree; for 5 seconds the next documents do not fetch again. `git zippy checkout` always fetches. Safe to delete. |
-| `.git/zippy/deduce/` | Only with `ZIPPY_CACHE=1`: one small file per part searched. Safe to delete. |
 | `.git/logs/refs/zippy-remotes/<remote>/parts` | An empty file made at set-up so that git logs the moves of that ref; zippy-git copies every container the ref has named into `refs/zippy/parts` and empties the file. Without it a container seen only between two plain `git fetch` runs would not be held. |
 | `.git/lfs/objects/` (or under `lfs.storage`) | LFS parts, written there directly by clean. |
-| `.git/zippy-delayed-<pid>/` | Temporary, only with `ZIPPY_JOBS` > 1 when finished rebuilds exceed `ZIPPY_DELAY_MEMORY`; removed when the filter exits. |
+| `.git/zippy-delayed-<pid>/` | Temporary, when a checkout has more than 256 MiB of rebuilt documents waiting for git; removed when the filter exits. |
 
 ## Paths inside a parts tree
 

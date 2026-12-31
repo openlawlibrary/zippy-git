@@ -124,8 +124,10 @@ fn document_whose_pointer_would_be_too_large() {
 
 /// Past the limit for a document's unpacked size (here 1 MiB), entries keep
 /// their packed bytes.
+#[cfg_attr(not(feature = "fault-injection"), ignore = "needs --features fault-injection")]
 #[test]
 fn unpacked_size_of_a_document() {
+    needs_fault_injection();
     let (_scenario, p) = one();
     p.set_env("ZIPPY_MAX_UNPACKED_MB", "1");
     let digits = format!("<w>{}</w>", "0123456789".repeat(300_000));
@@ -196,15 +198,17 @@ fn preflate_rebuild_has_a_memory_limit() {
     assert!(out.out == data, "{}", out.stderr());
     let out = smudge(&[("ZIPPY_PREFLATE_MAX_MB", "1")]);
     checks::no_crash(&out);
-    assert!(out.out == text.as_bytes() && out.stderr().contains("ZIPPY_PREFLATE_MAX_MB"), "{}", out.stderr());
+    assert!(out.out == text.as_bytes() && out.stderr().contains("MiB it may use"), "{}", out.stderr());
 }
 
 /// Two parts of about 700 KB from a compressor no profile names. Both are
 /// searched and get a model. With 1 MiB of search per document the larger one
 /// is searched and the other is stored another way; the document comes back
 /// either way, and the same setting gives the same pointer again.
+#[cfg_attr(not(feature = "fault-injection"), ignore = "needs --features fault-injection")]
 #[test]
 fn compressor_search_has_a_budget_per_document() {
+    needs_fault_injection();
     let (_scenario, p) = one();
     let how = Deflate { level: 2, memlevel: 3, wbits: -12, ..DEFLATE };
     let part = |name: &str, seed, size| {
@@ -340,7 +344,7 @@ fn document_with_a_repeating_parts_tree(file: &[u8], env: &[(&str, &str)]) {
 
 cases! { document_with_a_repeating_parts_tree:
     as_installed => (b"x", &[]),
-    delayed => (b"", &[("ZIPPY_JOBS", "4"), ("ZIPPY_DELAY_MIN", "65536")]),
+    delayed => (b"", &[("ZIPPY_JOBS", "4")]),
 }
 
 /// A tree that lists `a` four times on each of 30 levels: 4^30 ways to an
@@ -577,7 +581,7 @@ fn delayed_checkout_of_names_that_are_not_utf8() {
     p.run(&["add", "-A"]);
     p.commit("names");
     documents.iter().for_each(|(path, _)| std::fs::remove_file(path).unwrap());
-    p.cmd(&["checkout", "--", "."]).envs(&[("ZIPPY_JOBS", "4"), ("ZIPPY_DELAY_MIN", "0")]).run().check();
+    p.cmd(&["checkout", "--", "."]).env("ZIPPY_JOBS", "4").run().check();
     for (path, data) in &documents {
         assert!(std::fs::read(path).unwrap() == *data, "{path:?}");
     }

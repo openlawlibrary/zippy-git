@@ -198,7 +198,7 @@ fn panic_in_smudge_is_that_documents_failure(env: &[(&str, &str)]) {
 cases! { #[cfg_attr(not(feature = "fault-injection"), ignore = "needs --features fault-injection")]
     panic_in_smudge_is_that_documents_failure:
     as_installed => (&[]),
-    delayed => (&[("ZIPPY_JOBS", "4"), ("ZIPPY_DELAY_MIN", "0")]),
+    delayed => (&[("ZIPPY_JOBS", "4")]),
 }
 
 // --- where the repository is, and what files are called ---
@@ -413,7 +413,7 @@ fn push_survives_git_gc(failures: u32, succeeds: bool) {
     );
     std::fs::write(bin.join("git-lfs"), script).unwrap();
     tasks::make_executable(&bin.join("git-lfs"));
-    let push = p.cmd(&["push", "-q", "origin", "main"]).env("PATH", path_with(&bin)).env("ZIPPY_GC_WAIT_MS", "10");
+    let push = p.cmd(&["push", "-q", "origin", "main"]).env("PATH", path_with(&bin));
     let out = push.run();
     checks::no_crash(&out);
     if succeeds {

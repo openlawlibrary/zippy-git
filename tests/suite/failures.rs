@@ -370,17 +370,34 @@ fn set_folder_time(path: &std::path::Path, time: std::time::SystemTime) {
     f.set_modified(time).unwrap();
 }
 
-/// Documents above `ZIPPY_DELAY_MIN` are rebuilt in the background, smaller ones
-/// at once; both come back.
+/// git-zippy was removed and its hooks are still there: a commit goes through
+/// with a note, a push stops and says how to go on. Without the hooks it works.
 #[test]
-fn documents_below_the_delay_limit() {
-    let (_scenario, p) = pushed(Pushed::docs(&[("a.docx", "small"), ("b.docx", "with_image"), ("c.docx", "text")]));
-    let before = ["a.docx", "b.docx", "c.docx"].map(|n| (n, p.read(n)));
-    for limit in ["1000", "30000", "100000000"] {
-        before.iter().for_each(|(n, _)| p.remove(n));
-        p.cmd(&["checkout", "--", "."]).env("ZIPPY_DELAY_MIN", limit).run().check();
-        assert!(before.iter().all(|(n, data)| p.read(n) == *data), "{limit}");
+fn hooks_outlive_the_program() {
+    let (scenario, p) = one();
+    let hook = |name: &str| p.path.join(".git/hooks").join(name);
+    let gone = "/no such folder/it's $HOME/git-zippy";
+    for name in ["post-commit", "pre-push"] {
+        let text = std::fs::read_to_string(hook(name)).unwrap();
+        let line = text.lines().find(|line| line.starts_with("program=")).unwrap();
+        let quoted = format!("program='{}'", gone.replace('\'', "'\"'\"'"));
+        std::fs::write(hook(name), text.replace(line, &quoted)).unwrap();
     }
+    let before = p.head();
+    p.write("notes.txt", "a text file");
+    p.run(&["add", "notes.txt"]);
+    let out = p.run(&["commit", "-q", "-m", "notes"]);
+    assert!(out.stderr().contains(&format!("git-zippy was not found at {gone}")), "{out}");
+
+    let said = p.push_rejected(&["main"]).stderr();
+    for part in [gone, "git zippy install", "hooks/pre-push and the hook post-commit", "git lfs update"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    checks::on_origin_at(&scenario, "main", &before);
+
+    ["post-commit", "pre-push"].iter().for_each(|name| std::fs::remove_file(hook(name)).unwrap());
+    p.push();
+    checks::on_origin(&scenario, "main");
 }
 
 // --- locks at the moment a ref becomes empty ---

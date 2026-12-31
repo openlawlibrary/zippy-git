@@ -85,7 +85,8 @@ pub fn ordinary(count: usize) -> Vec<File> {
     (0..count).map(one).collect()
 }
 
-/// Compressed with settings no profile has: clean has to search for them.
+/// Compressed with settings no profile has: clean has to search for them. The
+/// last one is by a compressor the search does not know, so preflate describes it.
 pub fn unknown() -> Vec<File> {
     let parts = document("docx").text(150, 7).parts();
     let hows = [
@@ -95,6 +96,7 @@ pub fn unknown() -> Vec<File> {
         Deflate { level: 4, memlevel: 6, wbits: -14, flush_every: 700, ..DEFLATE },
         Deflate { level: 7, memlevel: 9, flush_every: 900, flush: libz_sys::Z_SYNC_FLUSH, ..DEFLATE },
         Deflate { level: 8, memlevel: 4, wbits: -13, ..DEFLATE },
+        Deflate { tune: Some([5, 7, 90, 21]), ..DEFLATE },
     ];
     let document = |how: Deflate| {
         raw_zip(&parts.iter().map(|(n, d, _)| Entry::new(n, 0, DEFLATED, how.run(d), d)).collect::<Vec<_>>())

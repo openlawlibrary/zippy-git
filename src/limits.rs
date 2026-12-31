@@ -1,9 +1,7 @@
 //! Limits on what a document or a pointer may ask for.
 
-use std::env;
-use std::sync::OnceLock;
-
 use crate::num::to_u64;
+use crate::util;
 
 /// Folder levels of a part's path in the parts tree. Real documents use a
 /// handful; a deeper name is stored under `.zippy/part/<n>` instead.
@@ -36,50 +34,25 @@ pub const MAX_FIT_POINTS: usize = 4096;
 /// Files of one parts tree.
 pub const MAX_PARTS: usize = 4 * 0xFFFF;
 
-/// Environment variable: `max_unpacked` in MiB.
-pub const MAX_UNPACKED_ENV: &str = "ZIPPY_MAX_UNPACKED_MB";
-
-/// Environment variable: `max_search` in MiB.
-pub const MAX_SEARCH_ENV: &str = "ZIPPY_MAX_SEARCH_MB";
-
 /// Plain bytes of one document's parts that the compressor search may be
-/// run on (default 128 MiB; the largest of 20,187 real documents needs
-/// 21 MB). The search costs many compressions of each part, so without a
-/// total a document of crafted parts keeps `git add` busy for hours. Parts
-/// are taken largest first; one that no longer fits is not searched and is
-/// stored by the next tier. Part of what decides a pointer: change it only
-/// for every machine that adds documents.
+/// run on: 128 MiB; the largest of 20,187 real documents needs 21 MB. The
+/// search costs many compressions of each part, so without a total a
+/// document of crafted parts keeps `git add` busy for hours. Parts are taken
+/// largest first; one that no longer fits is not searched and is stored by
+/// the next tier. Part of what decides a pointer, so it is no setting.
 pub fn max_search() -> u64 {
-    static LIMIT: OnceLock<u64> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        env::var(MAX_SEARCH_ENV)
-            .ok()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .filter(|&value| value > 0)
-            .unwrap_or(128)
-            .saturating_mul(1 << 20)
-    })
+    util::test_limit("ZIPPY_MAX_SEARCH_MB", 128).saturating_mul(1 << 20)
 }
 
-/// Plain bytes clean unpacks from one document (default 1 GiB). Entries past
-/// it are stored as their packed bytes, so the document still round-trips.
+/// Plain bytes clean unpacks from one document: 1 GiB. Entries past it are
+/// stored as their packed bytes, so the document still round-trips. No
+/// setting, for the same reason.
 pub fn max_unpacked() -> u64 {
-    static LIMIT: OnceLock<u64> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        env::var(MAX_UNPACKED_ENV)
-            .ok()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .filter(|&value| value > 0)
-            .unwrap_or(1024)
-            .saturating_mul(1 << 20)
-    })
+    util::test_limit("ZIPPY_MAX_UNPACKED_MB", 1024).saturating_mul(1 << 20)
 }
 
-/// Bytes of parts a checkout reads for one document: what a zip without
-/// zip64 can hold, or the clean limit when that was raised.
-pub fn max_parts_bytes() -> u64 {
-    max_unpacked().max(4_u64 << 30)
-}
+/// Bytes of parts a checkout reads for one document: what a zip without zip64 can hold.
+pub const MAX_PARTS_BYTES: u64 = 4 << 30;
 
 #[cfg(test)]
 mod tests;

@@ -236,7 +236,7 @@ fn push_is_not_repeated_on_the_remotes_word() {
     let object = p.git(&["rev-parse", "HEAD^{tree}"]);
     let script = format!("echo x >> {}\necho 'missing object: {object}' >&2\nexit 1\n", scenario::quoted(&count));
     scenario.origin_hook("pre-receive", &script);
-    let out = p.cmd(&["push", "-q", "origin", "main"]).env("ZIPPY_GC_WAIT_MS", "10").run();
+    let out = p.cmd(&["push", "-q", "origin", "main"]).run();
     checks::no_crash(&out);
     assert!(!out.ok() && !out.stderr().contains("git gc"), "{out}");
     assert_eq!(std::fs::read_to_string(count).unwrap().lines().count(), 1);

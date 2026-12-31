@@ -89,11 +89,8 @@ impl Installed {
         let add = measure(work.cmd(&["add", "documents"]));
 
         write(&work.path, &material.unknown);
-        // the last one without a search: the slowest way, preflate
-        let (last, others) = material.unknown.split_last().expect("not empty");
-        let others: Vec<&str> = others.iter().map(|(name, _)| name.as_str()).collect();
-        let searched = measure(work.cmd(&["add", "--"]).args(&others));
-        let unknown = searched.and(measure(work.cmd(&["add", "--", &last.0]).env("ZIPPY_DEDUCE", "0")));
+        let names: Vec<&str> = material.unknown.iter().map(|(name, _)| name.as_str()).collect();
+        let unknown = measure(work.cmd(&["add", "--"]).args(&names));
 
         let mut edited = Vec::new();
         for (name, document) in &material.edited {

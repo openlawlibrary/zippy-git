@@ -11,7 +11,7 @@ use crate::{git, util};
 
 /// Goes up when `setup_repo` or a hook changes. A repository set up by another version is set up
 /// again on its next filter run, hooks included.
-pub const SETUP_VERSION: &str = "6";
+pub const SETUP_VERSION: &str = "7";
 /// The line that tells our hooks from others.
 pub const MARKER: &str = "# git-zippy hook";
 /// The hooks git zippy needs: to record new documents, and to push their parts.
@@ -59,17 +59,45 @@ pub fn hook_command(name: &str) -> String {
     format!("{} hook {name}{args}", script_word(&exe().to_string_lossy()))
 }
 
+/// The hook `post-commit` after the line that sets `program`. A commit is not
+/// held up when the program is gone.
+const POST_COMMIT: &str = r#"if command -v "$program" >/dev/null 2>&1; then
+  "$program" hook post-commit
+else
+  echo "[zippy] git-zippy was not found at $program; the next push says what to do" >&2
+fi
+command -v git-lfs >/dev/null 2>&1 && git lfs post-commit "$@"
+exit 0
+"#;
+
+/// The hook `pre-push` after the line that sets `program`. Without the program
+/// the push ends: the parts of its documents would stay behind.
+const PRE_PUSH: &str = r#"if ! command -v "$program" >/dev/null 2>&1; then
+  cat >&2 <<END
+[zippy] not pushing: this repository stores documents with git-zippy, which was not found at
+[zippy]     $program
+[zippy]   To keep using it, install it again and run in this repository: git zippy install
+[zippy]   If you no longer use it, delete $0 and the hook post-commit beside it;
+[zippy]   where Git LFS is used, run after that: git lfs update
+[zippy]   Do not push commits that change documents without it: nobody could check them out.
+END
+  exit 1
+fi
+refs="$(mktemp)" || exit 1
+trap 'rm -f "$refs"' EXIT
+cat > "$refs"
+"$program" hook pre-push "$@" < "$refs" || exit 1
+if command -v git-lfs >/dev/null 2>&1; then
+  git lfs pre-push "$@" < "$refs" || exit 1
+fi
+exit 0
+"#;
+
 /// The whole hook script `name`: git zippy's part, then git-lfs's own hook if it is there.
 pub fn hook_text(name: &str) -> String {
-    let run = hook_command(name).replace(" \"$@\"", "");
-    if name == "post-commit" {
-        return format!(
-            "#!/bin/sh\n{MARKER} (post-commit): git zippy, then git-lfs\n{run}\ncommand -v git-lfs >/dev/null 2>&1 && git lfs post-commit \"$@\"\nexit 0\n"
-        );
-    }
-    format!(
-        "#!/bin/sh\n{MARKER} (pre-push): git zippy, then git-lfs\nrefs=\"$(mktemp)\" || exit 1\ntrap 'rm -f \"$refs\"' EXIT\ncat > \"$refs\"\n{run} \"$@\" < \"$refs\" || exit 1\nif command -v git-lfs >/dev/null 2>&1; then\n  git lfs pre-push \"$@\" < \"$refs\" || exit 1\nfi\nexit 0\n"
-    )
+    let program = script_word(&exe().to_string_lossy());
+    let rest = if name == "post-commit" { POST_COMMIT } else { PRE_PUSH };
+    format!("#!/bin/sh\n{MARKER} ({name}): git zippy, then git-lfs\nprogram={program}\n{rest}")
 }
 
 /// 'missing', 'zippy', 'lfs' or 'foreign'.

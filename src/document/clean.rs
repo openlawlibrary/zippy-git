@@ -18,7 +18,7 @@ use git2::{ObjectType, Oid, Repository};
 
 use crate::document::clean::plan::{Plan, PointerPlan, plan_document, pointer_entries};
 use crate::document::clean::tree::{split_matches, write_tree};
-use crate::document::{cache, pointer, smudge, ziplayout};
+use crate::document::{pointer, smudge, verified, ziplayout};
 use crate::storage::{container, lfs};
 use crate::text;
 use crate::util::{self, Error, Result, sha256_hex};
@@ -166,7 +166,7 @@ pub fn kept_pointer(repo: &Repository, path: &str, doc_hash: &str, exts: &BTreeS
         // come with a commit: it is kept only once it has rebuilt this
         // document here. Otherwise a pointer that names the document's hash
         // and someone else's parts would make this add a silent no-op.
-        if !cache::is_verified(repo, entry.id) {
+        if !verified::contains(repo, entry.id) {
             // guarded: a pointer whose rebuild panics is one that does not rebuild
             let rebuilt = util::guard(|| {
                 util::debug_fail("panic-kept")?;
@@ -178,7 +178,7 @@ pub fn kept_pointer(repo: &Repository, path: &str, doc_hash: &str, exts: &BTreeS
                 );
                 return Ok(None);
             }
-            cache::mark_verified(repo, entry.id);
+            verified::add(repo, entry.id);
         }
         Ok(Some(data.to_vec()))
     })();
@@ -217,15 +217,11 @@ fn is_plain_in_index(repo: &Repository, rel_path: &str, data: &[u8]) -> bool {
     same_size && Oid::hash_object(ObjectType::Blob, data).is_ok_and(|oid| oid == entry.id)
 }
 
-/// "0" turns off the rebuild of each new pointer.
-pub const VERIFY_ENV: &str = "ZIPPY_VERIFY_CLEAN";
-
 /// The pointer clean is about to hand to git, proven: the document is rebuilt
 /// from the stored parts tree and the pointer text exactly as a checkout
 /// would do it, and must come out with the same sha256. A pointer that fails
 /// is replaced by one that stores the document whole, so no pointer that
-/// cannot be checked out leaves this function. `ZIPPY_VERIFY_CLEAN=0` skips
-/// the rebuild (each tier has compared its own bytes already).
+/// cannot be checked out leaves this function.
 fn checked(
     repo: &Repository,
     docx: &[u8],
@@ -235,13 +231,10 @@ fn checked(
     tree: Oid,
     text: String,
 ) -> Result<(Oid, String)> {
-    let verify = env::var(VERIFY_ENV).map_or(true, |value| value != "0");
     let result = pointer::parse(&text).and_then(|ptr| {
-        if verify {
-            util::debug_fail("rebuild")?;
-            smudge::recreate_docx(repo, &ptr, display)?;
-            cache::mark_verified_text(repo, text.as_bytes());
-        }
+        util::debug_fail("rebuild")?;
+        smudge::recreate_docx(repo, &ptr, display)?;
+        verified::add_text(repo, text.as_bytes());
         Ok(())
     });
     let Err(err) = result else { return Ok((tree, text)) };
@@ -271,7 +264,7 @@ fn store_whole(
     let ptr = pointer::parse(&text)?;
     smudge::recreate_docx(repo, &ptr, display)
         .map_err(|err| Error(format!("the stored copy of {display} does not read back: {err}")))?;
-    cache::mark_verified_text(repo, text.as_bytes());
+    verified::add_text(repo, text.as_bytes());
     Ok((tree, text))
 }
 
@@ -298,7 +291,6 @@ pub fn clean_bytes(repo: &Repository, path: &str, docx: &[u8]) -> result::Result
     // ordinary character of the name and must stay one for the index lookup.
     let rel_path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_owned() };
     info!("Cleaning {rel_path}: {} bytes", docx.len());
-    cache::set_repo(repo.path());
     if pointer::is_pointer(docx) {
         if is_index_pointer(repo, &rel_path, docx) {
             info!("{rel_path}: holds the index's pointer text, kept as it is");

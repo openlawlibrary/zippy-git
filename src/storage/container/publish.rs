@@ -2,13 +2,12 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic;
+use std::thread;
 use std::time::Duration;
-use std::{env, thread};
 
 use git2::{Commit, Repository};
 
 use crate::git;
-use crate::num::to_u64;
 use crate::storage::container::local::update_local;
 use crate::storage::container::refs::signature;
 use crate::storage::container::sync::{SYNCING, lacking_on_remote};
@@ -21,7 +20,7 @@ use crate::util::{self, Error, Result};
 pub const SYNC_ENV: &str = "ZIPPY_PARTS_SYNC";
 
 /// How often a container is built and pushed again when the remote's one moved.
-const PUSH_ATTEMPTS: usize = 3;
+const PUSH_ATTEMPTS: u32 = 3;
 
 /// Whether a push failed because the remote's ref had moved or was locked.
 fn is_race(stderr: &str) -> bool {
@@ -39,11 +38,8 @@ fn moved_by_gc(stderr: &str) -> bool {
     stderr.lines().any(|line| !line.trim_start().starts_with("remote:") && line.contains("missing object"))
 }
 
-/// How long to wait for a running 'git gc' before the first new push; the tests
-/// set the variable to wait less.
-fn gc_wait_ms() -> u64 {
-    env::var("ZIPPY_GC_WAIT_MS").ok().and_then(|value| value.parse().ok()).unwrap_or(2000)
-}
+/// How long to wait for a running 'git gc' before the first new push; twice as long before the second.
+const GC_WAIT: Duration = Duration::from_secs(2);
 
 /// Where a push to `remote` goes and the ref that tracks that place's
 /// container: (what to fetch it from, the tracking ref). With a pushurl that
@@ -138,7 +134,7 @@ pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usi
             // (commits start one). The object is here: wait and push again.
             if attempt < PUSH_ATTEMPTS {
                 log(&format!("the push of {REF} met a running 'git gc'; trying again (attempt {attempt})"));
-                thread::sleep(Duration::from_millis(gc_wait_ms() * to_u64(attempt)));
+                thread::sleep(GC_WAIT.saturating_mul(attempt));
                 continue;
             }
             return Err(Error(format!(

@@ -77,12 +77,12 @@ An accepted slowdown needs no exception: once it is on `main`, it is what the ne
 | `roundtrip`, `plain_documents`, `windows_names` | documents of every kind come back byte for byte |
 | `golden` | saved documents and pointers in `golden/<pointer version>/`: every released version stays readable, and the same document still gives the same pointer |
 | `clean`, `filter_modes`, `parallel_checkout` | the filters: what is skipped, the long-running and the single-file filter, threads |
-| `branches`, `history`, `git_features` | what git can do with a repository: switch, merge, rebase, stash, gc, worktrees, archive |
+| `branches`, `history`, `git_features` | what git can do with a repository: switch, merge, rebase, stash, gc, worktrees, archive, patches and bundles |
 | `collaboration`, `local_ref`, `data_safety`, `partial_clone` | several users and remotes; unpushed and staged versions survive |
 | `verify`, `install` | those commands |
 | `errors_*`, `robustness` | broken documents, pointers, arguments and pushes: nothing is lost, and the message says what to do |
 | `failures` | what stands around zippy fails: git or git-lfs is missing, a file is locked, the disk is full |
-| `settings` | the search cache, the logs, searches and checks turned off, `lfs.storage` |
+| `settings` | the logs, the number of threads, what cannot be set, `lfs.storage` |
 | `limits`, `messages`, `remotes` | bounds on memory and time; what is printed and logged; what goes to a remote and what is taken from it |
 | `perf` | `cargo perf` itself: it notices a slower program |
 | `lfs_login` | an LFS server that wants a login |

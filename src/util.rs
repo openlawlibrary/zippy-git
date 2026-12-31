@@ -1,9 +1,11 @@
 //! Small shared pieces: the error type, hashing, byte helpers, environment.
 
+#[cfg(feature = "fault-injection")]
+use std::env;
 use std::panic::{self, AssertUnwindSafe};
 use std::str::Utf8Error;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::{env, error, fmt, io, result};
+use std::{error, fmt, io, result};
 
 use sha2::{Digest as _, Sha256};
 
@@ -99,9 +101,17 @@ pub fn read_u64(bytes: &[u8], off: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(off..off + 8)?.try_into().ok()?))
 }
 
-/// An integer from the environment, or `default` when unset or not a number.
-pub fn env_int(name: &str, default: i64) -> i64 {
-    env::var(name).ok().and_then(|value| value.trim().parse().ok()).unwrap_or(default)
+/// `limit`; the test suite sets a lower one, so that a small document reaches it.
+#[cfg(not(feature = "fault-injection"))]
+pub const fn test_limit(_name: &str, limit: u64) -> u64 {
+    limit
+}
+
+/// `limit`, or what the environment variable `name` says. Only in the build for
+/// the test suite, where a small document has to reach the limit.
+#[cfg(feature = "fault-injection")]
+pub fn test_limit(name: &str, limit: u64) -> u64 {
+    env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(limit)
 }
 
 /// Run `action`; a panic inside it becomes an error. One document's bug must not

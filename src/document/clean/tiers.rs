@@ -3,20 +3,15 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::env;
 
 use crate::compression::deduce::{self, Model, Params};
 use crate::compression::zlib::Engine;
 use crate::compression::{patch, preflate};
-use crate::document::cache;
 use crate::document::clean::archive::Item;
 use crate::limits;
 use crate::num::to_u64;
 use crate::util::{Error, Result};
-use crate::{debug, info, warning};
-
-/// "0" turns off the search for a compressor model.
-pub const DEDUCE_ENV: &str = "ZIPPY_DEDUCE";
+use crate::{info, warning};
 
 /// The entries with these numbers, in archive order.
 fn chosen<'items, 'doc>(items: &'items [Item<'doc>], wanted: &BTreeSet<usize>) -> Vec<(usize, &'items Item<'doc>)> {
@@ -62,9 +57,6 @@ pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deduction
     let mut found = BTreeMap::new();
     let mut closest = HashMap::new();
     let mut hints: Vec<Model> = Vec::new();
-    if env::var(DEDUCE_ENV).is_ok_and(|value| value == "0") {
-        return Ok((found, closest));
-    }
     let mut order = chosen(items, todo);
     order.sort_by_key(|(_, it)| Reverse(it.comp.len()));
     let mut left = limits::max_search();
@@ -72,26 +64,14 @@ pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deduction
         let size = to_u64(it.raw().len());
         if size > left {
             info!(
-                "{} is not searched for its compressor: the document's parts are past {} MiB ({})",
+                "{} is not searched for its compressor: the document's parts are past {} MiB",
                 it.name,
-                limits::max_search() >> 20,
-                limits::MAX_SEARCH_ENV
+                limits::max_search() >> 20
             );
             continue;
         }
         left -= size;
-        let key = cache::key(it.comp, &hints);
-        let cached = key.as_deref().and_then(|text| cache::get(text, it.raw(), it.comp));
-        let deduced = if let Some(deduced) = cached {
-            debug!("deduce cache hit for {}", it.name);
-            deduced
-        } else {
-            let searched = deduce::deduce(it.raw(), it.comp, &hints)?;
-            if let Some(text) = &key {
-                cache::put(text, &searched);
-            }
-            searched
-        };
+        let deduced = deduce::deduce(it.raw(), it.comp, &hints)?;
         if let Some(model) = deduced.model {
             let bare = Model::bare(model.params);
             if hints.len() < limits::MAX_HINTS && !hints.contains(&bare) {

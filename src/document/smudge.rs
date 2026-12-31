@@ -15,7 +15,7 @@ use crate::compression::zlib::crc32_of;
 use crate::compression::{deduce, patch, preflate};
 use crate::document::pointer::{self, Entry, Pointer};
 use crate::document::ziplayout::{self, METHOD_DEFLATE, METHOD_STORE};
-use crate::document::{cache, reuse};
+use crate::document::{reuse, verified};
 use crate::limits;
 use crate::num::to_u64;
 use crate::storage::{container, lfs};
@@ -256,7 +256,7 @@ pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &HashSet<String>
         .collect();
     // every folder the entries name is entered once; a tree that lists one
     // name many times does not get more visits than that
-    let budget = Budget { files: limits::MAX_PARTS, trees: folders.len(), bytes: limits::max_parts_bytes() };
+    let budget = Budget { files: limits::MAX_PARTS, trees: folders.len(), bytes: limits::MAX_PARTS_BYTES };
     let mut reader = PartReader {
         repo,
         odb: repo.odb()?,
@@ -289,7 +289,7 @@ fn too_big() -> Error {
     Error(format!(
         "its parts tree holds more than {} files or {} MiB, the most a document can need",
         limits::MAX_PARTS,
-        limits::max_parts_bytes() >> 20
+        limits::MAX_PARTS_BYTES >> 20
     ))
 }
 
@@ -408,7 +408,7 @@ impl PartReader<'_> {
 /// Called with the bytes a document may still use, before it reads more.
 /// Nothing else is locked at that moment, so the wait always ends.
 fn wait_if_large(left: u64, large: &mut Option<MutexGuard<'static, ()>>) {
-    if large.is_none() && limits::max_parts_bytes().saturating_sub(left) > LARGE_DOCUMENT {
+    if large.is_none() && limits::MAX_PARTS_BYTES.saturating_sub(left) > LARGE_DOCUMENT {
         *large = Some(util::lock(&ONE_LARGE));
     }
 }
@@ -483,7 +483,7 @@ pub fn smudge_bytes(opened: Option<&Repository>, path: &str, data: &[u8]) -> Res
         Error(format!("{shown}: {err}"))
     })?;
     let repo = opened.ok_or_else(|| Error("no repository".into()))?;
-    recreate_docx(repo, &ptr, shown).inspect(|_| cache::mark_verified_text(repo, data)).map_err(|err| {
+    recreate_docx(repo, &ptr, shown).inspect(|_| verified::add_text(repo, data)).map_err(|err| {
         if is_partial_clone(repo) {
             Error(format!(
                 "this is a partial clone (--filter), which git zippy does not support yet: \

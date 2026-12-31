@@ -81,7 +81,7 @@ mod text;
 mod threads;
 mod util;
 
-use std::{env, panic, process};
+use std::{panic, process};
 
 use git2::opts;
 
@@ -91,13 +91,10 @@ pub const MAX_POINTER_BYTES: usize = 1 << 20;
 /// libgit2 re-hashes every object it reads (SHA-1 with collision detection)
 /// and checks that every object a new tree names exists. git does neither on
 /// a plain read; smudge checks each rebuilt document against its sha256 and
-/// clean writes trees only from blobs it just wrote. `ZIPPY_STRICT=1` keeps
-/// both checks.
+/// clean writes trees only from blobs it just wrote.
 fn skip_repeated_checks() {
-    if env::var("ZIPPY_STRICT").map_or(true, |value| value.trim() != "1") {
-        opts::strict_hash_verification(false);
-        opts::strict_object_creation(false);
-    }
+    opts::strict_hash_verification(false);
+    opts::strict_object_creation(false);
 }
 
 /// One line instead of a Rust backtrace notice; the filter turns a panic in

@@ -85,9 +85,12 @@ fn the_documents_are_like_real_ones() {
     }
     assert_eq!(found.len(), 4, "Word, SharePoint, plain zlib and zip -9: {found:?}");
     assert!(found["PROFILE zlib-6-7-15-0+tune8.4.258.32+full"] > 35, "most are by Word: {found:?}");
-    for (name, data) in documents::unknown() {
+    let unknown = documents::unknown();
+    let last = unknown.len() - 1;
+    for (i, (name, data)) in unknown.into_iter().enumerate() {
         let pointer = repo.zippy(&["clean", &name]).input(data).run().check().stdout();
-        assert!(pointer.contains(" deflate="), "{name}: nothing to search: {pointer}");
+        let way = if i == last { " preflate=" } else { " deflate=" };
+        assert!(pointer.contains(way), "{name}: no{way}: {pointer}");
     }
 }
 

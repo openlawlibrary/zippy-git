@@ -4,10 +4,9 @@ use std::cell::Cell;
 use std::num::NonZero;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::{iter, thread};
+use std::{env, iter, thread};
 
-use crate::num::to_i64;
-use crate::util::{env_int, lock};
+use crate::util::lock;
 
 thread_local! {
     /// Set on threads that must not start threads of their own.
@@ -20,17 +19,34 @@ pub fn set_serial() {
     SERIAL.with(|flag| flag.set(true));
 }
 
-/// Threads for work inside one document (deduce search, preflate): $`ZIPPY_THREADS`,
-/// else every CPU. 1 = serial.
+/// More threads made a checkout of 20,000 documents slower on 12 CPUs:
+/// they wait for libgit2's lock on the pack files.
+const MAX_DEFAULT_JOBS: usize = 8;
+
+/// `ZIPPY_JOBS`: how many threads zippy may use. None when it is unset or no number.
+fn setting() -> Option<usize> {
+    let number: i64 = env::var("ZIPPY_JOBS").ok()?.trim().parse().ok()?;
+    Some(usize::try_from(number).unwrap_or(1).max(1))
+}
+
+/// How many threads this computer runs at once.
+fn cpus() -> usize {
+    thread::available_parallelism().map_or(1, NonZero::get)
+}
+
+/// How many documents a checkout rebuilds at the same time.
+pub fn jobs() -> usize {
+    setting().unwrap_or_else(|| cpus().min(MAX_DEFAULT_JOBS))
+}
+
+/// Threads for work inside one document (deduce search, preflate): every CPU,
+/// unless `ZIPPY_JOBS` says otherwise. 1 = serial.
 pub fn threads() -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
     if SERIAL.with(Cell::get) {
         return 1;
     }
-    *THREADS.get_or_init(|| {
-        let cpus = thread::available_parallelism().map_or(1, NonZero::get);
-        usize::try_from(env_int("ZIPPY_THREADS", to_i64(cpus))).unwrap_or(1).max(1)
-    })
+    *THREADS.get_or_init(|| setting().unwrap_or_else(cpus))
 }
 
 /// Runs job(0..n) on up to `threads()` threads, results in order.

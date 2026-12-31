@@ -116,11 +116,11 @@ A reader refuses a pointer that exceeds any of these, and clean stores a documen
 - a profile whose `tune` values are outside zlib's own: good length and max lazy 0 to 258, nice length 1 to 258, max chain 1 to 4096;
 - a parts tree that lists a folder the entries name more than once.
 
-clean also stops describing a part in detail, and stores it by a simpler tier, when: its deflate stream has more than 65,536 blocks (no preflate corrections) or more than 4,096 block ends or flush points (no fit); a fit has compressed 64 times the part's size plus 1 MiB (less for a part under 4 KiB: 320 times its size). Per document: the compressor search runs on at most 128 MiB of parts, largest first (`ZIPPY_MAX_SEARCH_MB`); the first 8 compressor models found are tried first on later parts; the layout patch spends a fixed amount of work on real diffs and writes the remaining gaps as plain replacements.
+clean also stops describing a part in detail, and stores it by a simpler tier, when: its deflate stream has more than 65,536 blocks (no preflate corrections) or more than 4,096 block ends or flush points (no fit); a fit has compressed 64 times the part's size plus 1 MiB (less for a part under 4 KiB: 320 times its size). Per document: at most 1 GiB is unpacked, and entries past that keep their packed bytes (`opaque=1`); the compressor search runs on at most 128 MiB of parts, largest first; the first 8 compressor models found are tried first on later parts; the layout patch spends a fixed amount of work on real diffs and writes the remaining gaps as plain replacements.
 
 `git zippy verify`, `prune`, `sync` and the hooks read at most 5,000,000 changed files and 512 folder levels of one commit; a commit beyond that is reported and not read.
 
-A checkout opens only the files of the parts tree that the pointer's entries name, at most 36 folder levels deep and 262,140 files, and reads at most 4 GiB of parts for one document (more when `ZIPPY_MAX_UNPACKED_MB` is larger).
+A checkout opens only the files of the parts tree that the pointer's entries name, at most 36 folder levels deep and 262,140 files, and reads at most 4 GiB of parts for one document. A part with more than 1 KiB of preflate corrections is rebuilt in a process of its own that may use 256 MiB plus 32 times the part's size (at most 1 GiB for that share). Past these limits the document keeps its pointer text and is reported.
 
 ## Versioning
 

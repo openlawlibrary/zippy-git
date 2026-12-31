@@ -78,7 +78,7 @@ Last full results (2026-12-29): Linux 605 passed, with `core.autocrlf` false and
 
 | Topic | Decision |
 |---|---|
-| Platforms | Linux x86-64 and Windows x86-64 (MSVC). Others are untested. |
+| Platforms | Linux x86-64 and Windows x86-64 (MSVC). macOS is to be supported too, not started (section 5). Others are untested. |
 | Compression methods | Deflate and stored. Parts with bzip2, LZMA or another method are kept packed (`opaque=1`): no document seen so far has them. |
 | Downloads | One archive per system with an install script, for the current user, like git-lfs. Linux is built for glibc 2.28 with `cargo zigbuild` and stripped, the symbols are a separate file; Windows has the C++ runtime built in (`packaging/`). |
 | Repositories | SHA-1 only. |
@@ -88,6 +88,7 @@ Last full results (2026-12-29): Linux 605 passed, with `core.autocrlf` false and
 | Plain documents in history | Left as they are until edited; `git zippy convert` on request. |
 | Checkout threads | On by default, up to 8 (`ZIPPY_JOBS`). Parts that documents share are read and compressed once per command (`src/document/reuse.rs`). What is left is unpacking and compressing, and libgit2's process-wide lock on pack files; only worker processes would avoid the lock (about 15% more, not done). |
 | `git zippy verify REV` | Reads today's `.gitattributes`, not those of REV. |
+| Settings | Three environment variables for users: `ZIPPY_JOBS`, `ZIPPY_LOG`, `ZIPPY_FULL_CLEAN`. Limits are fixed: some decide what a pointer says. The test build alone reads `ZIPPY_MAX_UNPACKED_MB`, `ZIPPY_MAX_SEARCH_MB`, `ZIPPY_PREFLATE_MAX_MB` and `ZIPPY_DELAY_MEMORY` (`util::test_limit`), so that a small document reaches them. |
 | Performance | No faster clean was found that keeps the pointers. The cost is the compressor search in documents no profile matches. On Windows, antivirus scanning of new files adds as much again. |
 
 ## 5. Open topics
@@ -99,7 +100,6 @@ Waiting for the owner:
 | CI: licences and advisories | Add `cargo deny` to `.github/workflows/ci.yml`. |
 | CI: a minimum for coverage | 98% of lines (`--fail-under-lines 98`); it is 99% now. |
 | Real documents in the public tests | A small set by many different programs, changed so that it can be published. The generated documents only imitate four. Which ones, and what to change in them, is open. |
-| Message when a hook cannot find `git-zippy` | Say which program is missing and how to remove the hook, as git-lfs does. Today the hook only fails. |
 
 Proposed for the next release:
 
@@ -115,6 +115,7 @@ Proposed for the next release:
 
 To do, no decision needed:
 
+- macOS (Apple silicon, perhaps Intel): build it, run the suite and the golden pointers there, add it to CI and to `packaging/`. Check first that zlib-ng gives the same bytes on ARM, where it uses other code; the pointers depend on it. Until then the tutorial must not name macOS as supported.
 - CI: remove `--report-only` from the speed job once some runs show how much GitHub's machines vary.
 - Releases: publish the downloads that `packaging/build.py` makes (GitHub Actions on a tag), then link them in `docs/how-to/install.md`. Later: signing the Windows program, winget, `.deb`/`.rpm`.
 - Profiles for Google Docs, Apple Pages, WPS and OnlyOffice: no sample documents yet. They work through the slower tiers.

@@ -328,13 +328,7 @@ fn unpack_one<'doc>(it: &Item<'doc>, left: u64) -> Option<Result<Cow<'doc, [u8]>
     if it.flags & GPF_ENCRYPTED != 0 {
         return Some(Err(Error("it is encrypted".into())));
     }
-    let over = || {
-        Error(format!(
-            "it would unpack past the limit of {} MiB per document ({})",
-            limits::max_unpacked() >> 20,
-            limits::MAX_UNPACKED_ENV
-        ))
-    };
+    let over = || Error(format!("it would unpack past the limit of {} MiB per document", limits::max_unpacked() >> 20));
     if it.method != METHOD_STORE && !it.comp.is_empty() && it.usize_ > left {
         return Some(Err(over()));
     }

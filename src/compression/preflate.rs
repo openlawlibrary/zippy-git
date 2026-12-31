@@ -67,11 +67,7 @@ const INLINE_MAX: usize = 1 << 10;
 /// Larger corrections are applied in a child process that may allocate
 /// this much and no more, one at a time.
 fn helper_cap(plain: usize) -> usize {
-    let base = env::var("ZIPPY_PREFLATE_MAX_MB")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|&value| value > 0)
-        .unwrap_or(256);
+    let base = to_usize(util::test_limit("ZIPPY_PREFLATE_MAX_MB", 256));
     // the part's share has a ceiling of its own: a large plain part must not
     // buy a rebuild of any size
     base.saturating_mul(1 << 20).saturating_add(plain.saturating_mul(32).min(PLAIN_SHARE_MAX))
@@ -140,7 +136,7 @@ fn recreate_capped(plain: &[u8], corrections: &[u8]) -> result::Result<Vec<u8>, 
     }
     // it says why it failed; only the end its allocator makes comes without a word
     Err(format!(
-        "preflate could not recreate the stream: its {} bytes of corrections describe a stream that needs more than {} MiB to rebuild (ZIPPY_PREFLATE_MAX_MB raises the limit)",
+        "preflate could not recreate the stream: its {} bytes of corrections describe a stream that needs more than the {} MiB it may use",
         corrections.len(),
         cap >> 20
     ))

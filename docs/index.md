@@ -17,6 +17,7 @@ zippy-git is a git extension that stores zip-based documents (`.docx`, `.odt`, `
 - [How to get documents out of a clone made before installing](how-to/recover-clone-before-install.md)
 - [How to repair missing parts trees](how-to/repair-missing-parts.md)
 - [How to push a document with a part over the host's size limit](how-to/push-large-parts.md)
+- [How to send document changes as patches](how-to/send-changes-as-patches.md)
 - [How to see how documents were stored](how-to/inspect-storage.md)
 - [How to clone only the commit history for CI](how-to/clone-history-for-ci.md)
 - [How to re-clean documents after upgrading zippy-git](how-to/re-clean-documents.md)

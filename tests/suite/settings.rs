@@ -1,6 +1,5 @@
-//! What a user can set: the search cache, the logs, the checks and searches
-//! that can be turned off, and where Git LFS keeps its objects. None of it
-//! changes a document, and the cache does not change a pointer either.
+//! What a user can set: the logs, the number of threads, and where Git LFS
+//! keeps its objects. None of it changes a document or its pointer.
 
 use crate::framework::documents::{base_entries, structure};
 use crate::framework::zip::{DEFLATE, DEFLATED, Deflate, Entry, raw_zip};
@@ -24,66 +23,7 @@ fn unexplained() -> Vec<u8> {
     structure("unmodellable_part").0
 }
 
-/// The clean filter by hand: the pointer, and what the log says about it.
-#[track_caller]
-fn clean(p: &Client, data: &[u8], env: &[(&str, &str)]) -> (String, String) {
-    let _ = std::fs::remove_file(p.path.join("zippy_clean.log"));
-    let out = p.zippy(&["clean", "x.docx"]).env("ZIPPY_LOG", "debug").envs(env).input(data).run().check();
-    checks::no_crash(&out);
-    (out.stdout(), p.read_text("zippy_clean.log"))
-}
-
-const HIT: &str = "deduce cache hit";
-const CACHE: &[(&str, &str)] = &[("ZIPPY_CACHE", "1")];
-
-/// `ZIPPY_CACHE=1`: a part seen before is not searched again, and the pointer is
-/// the same as without the cache. Entries that were damaged, or say something
-/// else than the truth, are not used.
-#[test]
-fn search_cache() {
-    let (_scenario, p) = empty();
-    let folder = p.path.join(".git/zippy/deduce");
-    for data in [searched(), unexplained()] {
-        let (pointer, log) = clean(&p, &data, &[]);
-        assert!(!log.contains(HIT) && !folder.exists(), "off unless asked for");
-        for expected in [false, true] {
-            let (again, log) = clean(&p, &data, CACHE);
-            assert_eq!(log.contains(HIT), expected, "{log}");
-            assert!(again == pointer);
-        }
-        let entries = || {
-            let folders = std::fs::read_dir(&folder).unwrap();
-            folders.flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap()).map(|f| f.unwrap().path())
-        };
-        assert!(entries().count() > 0);
-        for text in ["nonsense", "what 5\n", "model x\n", "model zlib-1-9-9-0 5000000S\n", "model zlib-0-8-15-0 -\n"] {
-            entries().for_each(|f| std::fs::write(f, text).unwrap());
-            let (again, log) = clean(&p, &data, CACHE);
-            assert!(again == pointer && !log.contains(HIT), "{text}: {log}");
-        }
-        env::remove_all(&folder);
-    }
-    // it cannot be written: the search is done each time
-    std::fs::write(&folder, "in the way").unwrap();
-    for _ in 0..2 {
-        let (_, log) = clean(&p, &searched(), CACHE);
-        assert!(log.contains("deduce cache: cannot write") && !log.contains(HIT), "{log}");
-    }
-}
-
-/// The result for a part with thousands of flushes is long: not kept.
-#[test]
-fn search_cache_keeps_short_results_only() {
-    let (_scenario, p) = empty();
-    let part: Vec<u8> = (0..70_000u32).flat_map(|i| (i % 251).to_string().into_bytes()).collect();
-    let how = Deflate { level: 4, memlevel: 6, wbits: -14, flush_every: 7, ..DEFLATE };
-    let data = raw_zip(&[Entry::new("a.xml", 0, DEFLATED, how.run(&part), &part)]);
-    let (pointer, _) = clean(&p, &data, CACHE);
-    let (again, log) = clean(&p, &data, CACHE);
-    assert!(again == pointer && !log.contains(HIT), "{log}");
-}
-
-/// With a search or a check turned off, documents still come back exactly.
+/// Documents come back exactly, stored the way that is expected.
 fn documents_come_back_with(name: &str, value: &str, pointer_has: &str) {
     let (_scenario, p) = empty();
     p.set_env("ZIPPY_LOG", "info");
@@ -97,11 +37,25 @@ fn documents_come_back_with(name: &str, value: &str, pointer_has: &str) {
 }
 
 cases! { documents_come_back_with:
-    no_search => ("ZIPPY_DEDUCE", "0", " preflate="),
-    no_check_of_the_pointer => ("ZIPPY_VERIFY_CLEAN", "0", " deflate="),
-    little_search => ("ZIPPY_MAX_SEARCH_MB", "0", " deflate="),
+    #[cfg_attr(not(feature = "fault-injection"), ignore = "needs --features fault-injection")]
+    no_search => ("ZIPPY_MAX_SEARCH_MB", "0", " preflate="),
+    one_thread => ("ZIPPY_JOBS", "1", " deflate="),
     detailed_log => ("ZIPPY_LOG", "debug", " deflate="),
     log_of_steps => ("ZIPPY_LOG", "info", " deflate="),
+}
+
+/// Limits, checks and searches are no settings: they would give one document
+/// another pointer on another computer. The test build does read the limits,
+/// so those are tried only when this suite runs without that feature.
+#[test]
+fn what_decides_a_pointer_cannot_be_set() {
+    let (_scenario, p) = empty();
+    let clean = |env: &[(&str, &str)]| p.zippy(&["clean", "x.docx"]).envs(env).input(searched()).run().check().out;
+    let usual = clean(&[]);
+    assert!(clean(&[("ZIPPY_DEDUCE", "0"), ("ZIPPY_VERIFY_CLEAN", "0"), ("ZIPPY_JOBS", "3")]) == usual);
+    if !cfg!(feature = "fault-injection") {
+        assert!(clean(&[("ZIPPY_MAX_SEARCH_MB", "0"), ("ZIPPY_MAX_UNPACKED_MB", "0")]) == usual);
+    }
 }
 
 /// The list of documents already found to come back is a cache: damaged, it is
