@@ -2,7 +2,7 @@
 
 In this tutorial we will set up zippy-git, put a Word document under version control, change one word in it, and see that git stores only that change. Then we will clone the repository as a colleague would and get back exactly the same document.
 
-It takes about 15 minutes, plus a few minutes to build. You need Linux, macOS or WSL with `git` 2.11 or newer, Rust 1.89 or newer (`cargo`) with a C compiler and CMake, and Python 3. Everything happens in a new folder, `~/zippy-tutorial`, so nothing else on your machine is affected except your `~/.gitconfig`.
+It takes about 15 minutes, plus a few minutes to build. You need Linux or WSL with `git` 2.11 or newer, Rust 1.89 or newer (`cargo`) with a C compiler and CMake, and Python 3. Everything happens in a new folder, `~/zippy-tutorial`, so nothing else on your machine is affected except your `~/.gitconfig`.
 
 ## Get the extension
 

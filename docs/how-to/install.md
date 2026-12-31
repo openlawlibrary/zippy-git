@@ -16,7 +16,7 @@ Nothing else: zlib, zlib-ng and the fallback compressor are compiled into the bi
 
 ## Install from a download
 
-There is one download per system: `zippy-git-<version>-linux-x64.tar.gz` and `zippy-git-<version>-windows-x64.zip`. They are not published yet; until then, [build them](build-the-downloads.md) or install from source.
+There is one download per system: `zippy-git-<version>-linux-x64.tar.gz` and `zippy-git-<version>-windows-x64.zip`. They are not published yet; until then, [build them](build-the-downloads.md) or install from source. Once they are, they are under [Releases](https://github.com/openlawlibrary/zippy-git/releases) on GitHub.
 
 On **Linux**:
 
@@ -30,6 +30,19 @@ This copies `git-zippy` to `~/.local/bin` and runs `git zippy install`, which co
 On **Windows**: unpack the whole `.zip` (right-click, *Extract All*), double-click `install.cmd`, then open a new terminal. This copies `git-zippy.exe` to `%LOCALAPPDATA%\Programs\zippy-git`, adds that folder to your `PATH` and runs `git zippy install`. It needs no administrator rights. The program is not signed, so Windows may warn about an unknown publisher. `install.cmd -Dir DIR`, from a terminal, picks another folder.
 
 If you use both Windows and WSL, install both: each has its own git.
+
+Then [check the result](#check-the-result).
+
+## Install with Cargo
+
+Once version 0.1.0 is on crates.io, people who have Rust can also use Cargo. It compiles the program, so this needs Rust 1.89 or newer, a C compiler and CMake:
+
+```bash
+cargo install zippy-git --locked
+git zippy install
+```
+
+`--locked` takes the exact versions of all packages that zippy-git was tested with. `git zippy install` configures git for your user. To upgrade, run both again.
 
 Then [check the result](#check-the-result).
 

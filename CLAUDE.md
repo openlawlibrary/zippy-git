@@ -59,14 +59,14 @@ The tests are described in `tests/README.md`. They run the finished program. Uni
 - Run it a second time with `ZIPPY_TEST_AUTOCRLF=true`. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
 - Cover every change with a test, and see that test fail without the change.
 
-Last full results (2026-12-30): Linux 606 passed, with `core.autocrlf` false and true; Windows 576, with true (30 tests need Linux); unit tests 98 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
+Last full results (2026-12-31): Linux 606 passed, with `core.autocrlf` false and true; Windows 576, with true (30 tests need Linux); unit tests 98 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
 
 ## 3. Rules that must hold
 
 - **Byte-identical checkout.** Smudge never writes a document whose SHA-256 differs from the pointer's `HASH`. The file then keeps the pointer text and is reported.
 - **Deterministic clean.** The same document gives the same pointer on every machine; otherwise `git status` shows unchanged documents as modified.
 - **Smudge never searches.** The pointer names everything needed to rebuild.
-- **The compressors are part of the format.** zlib and zlib-ng are built in; `libz-ng-sys` is pinned to `=1.1.23` because it is the release with zlib-ng 2.2.5. An upgrade that changes the output is a new pointer version, and all pointers are renormalized. Earlier commits keep their pointers, so the old library has to stay for reading.
+- **The compressors are part of the format.** zlib and zlib-ng are built in; `libz-sys` is pinned to `=1.1.33`, and `libz-ng-sys` to `=1.1.23` because it is the release with zlib-ng 2.2.5. The pins are in `Cargo.toml`, because `cargo install` without `--locked` ignores `Cargo.lock`. An upgrade that changes the output is a new pointer version, and all pointers are renormalized. Earlier commits keep their pointers, so the old library has to stay for reading.
 - **preflate-rs 0.7.6 stays in every later build**, for reading. A newer one is added next to it.
 - **Every pointer version ever released stays readable.** The golden documents in the test suite check this.
 - **Profiles are append-only** (`docs/how-to/add-a-compression-profile.md`).
@@ -81,6 +81,7 @@ Last full results (2026-12-30): Linux 606 passed, with `core.autocrlf` false and
 | Platforms | Linux x86-64 and Windows x86-64 (MSVC). macOS is to be supported too, not started (section 5). Others are untested. |
 | Compression methods | Deflate and stored. Parts with bzip2, LZMA or another method are kept packed (`opaque=1`): no document seen so far has them. |
 | Downloads | One archive per system with an install script, for the current user, like git-lfs. Linux is built for glibc 2.28 with `cargo zigbuild` and stripped, the symbols are a separate file; Windows has the C++ runtime built in (`packaging/`). |
+| Where it is published | GitHub Releases for everyone, crates.io for people with Rust. The crate holds only the source, the readme, the changelog and the licence (`include` in `Cargo.toml`). |
 | Repositories | SHA-1 only. |
 | Partial clones, `git push --mirror` from a working clone | Refused, not supported. |
 | Log files | In the working tree, where people see them; not in `.git/`. |
@@ -115,7 +116,7 @@ Proposed for the next release:
 
 To do, no decision needed:
 
-- macOS (Apple silicon, perhaps Intel): build it, run the suite and the golden pointers there, add it to CI and to `packaging/`. Check first that zlib-ng gives the same bytes on ARM, where it uses other code; the pointers depend on it. Until then the tutorial must not name macOS as supported.
+- macOS (Apple silicon, perhaps Intel): build it, run the suite and the golden pointers there, add it to CI and to `packaging/`. Check first that zlib-ng gives the same bytes on ARM, where it uses other code; the pointers depend on it.
 - CI: remove `--report-only` from the speed job once some runs show how much GitHub's machines vary.
 - Releases: publish the downloads that `packaging/build.py` makes (GitHub Actions on a tag), then link them in `docs/how-to/install.md`. Later: signing the Windows program, winget, `.deb`/`.rpm`.
 - Profiles for Google Docs, Apple Pages, WPS and OnlyOffice: no sample documents yet. They work through the slower tiers.
@@ -127,7 +128,7 @@ To do, no decision needed:
 
 ## 6. Working agreements
 
-- Commit or push only when the owner asks; the owner approves commit messages.
+- Commit or push only when the owner asks; the owner approves commit messages. They start with a tag (`feat:`, `fix:`, `perf:`, `refactor:`, `test:`, `docs:`, `style:`, `build:`, `ci:`, `chore:`), then a plain sentence that begins in lower case.
 - Before building a design, state what matters most (repository size, ease of use, speed) and compare the options against it.
 - Update this file when something is decided or done, and move finished topics out of section 5.
 - Security: do not describe weaknesses in this file, in commits or in issues. Reports are kept privately by the owner.

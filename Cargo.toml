@@ -10,6 +10,10 @@ keywords = ["git", "docx", "odt", "epub", "zip"]
 categories = ["command-line-utilities", "development-tools", "compression"]
 repository = "https://github.com/openlawlibrary/zippy-git"
 
+# What `cargo install` needs and nothing else. Look at the list with
+# `cargo package --list`.
+include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+
 [[bin]]
 # git finds the `git zippy` command by this file name
 name = "git-zippy"
@@ -40,9 +44,9 @@ git2 = { version = "0.20.2", default-features = false, features = ["vendored-lib
 # zlib with these parameters". So it is libz-sys's bundled zlib, linked
 # statically on every platform, never the machine's libz (which on some
 # distributions is zlib-ng in compatibility mode and writes other bytes).
-# Run the golden pointer tests before taking a libz-sys update that changes
-# the bundled zlib.
-libz-sys = { version = "1.1", default-features = false, features = ["libc", "static"] }
+# Pinned exactly, because `cargo install` does not read Cargo.lock. Run the
+# golden pointer tests before taking an update that changes the bundled zlib.
+libz-sys = { version = "=1.1.33", default-features = false, features = ["libc", "static"] }
 # Pinned exactly: 1.1.23 is the release that bundles zlib-ng 2.2.5, and other
 # zlib-ng releases compress the same data to other bytes. A pointer says
 # "zlib-ng" with these parameters and means 2.2.5, so another version is a
