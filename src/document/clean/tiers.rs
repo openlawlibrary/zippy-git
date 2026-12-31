@@ -24,17 +24,17 @@ type Corrections = (BTreeMap<usize, Vec<u8>>, Vec<(usize, String)>);
 /// The preflate tier for these deflated entries.
 pub fn preflate_corrections(items: &[Item], deflated: &BTreeSet<usize>) -> Corrections {
     let entries = chosen(items, deflated);
-    let streams: Vec<&[u8]> = entries.iter().map(|(_, it)| it.comp).collect();
+    let streams: Vec<&[u8]> = entries.iter().map(|(_, item)| item.comp).collect();
     let results = preflate::split(&streams);
     let mut corrections = BTreeMap::new();
     let mut failed = Vec::new();
-    for ((i, it), result) in entries.into_iter().zip(results) {
+    for ((i, item), result) in entries.into_iter().zip(results) {
         match result {
             Ok(bytes) => {
                 corrections.insert(i, bytes);
             }
             Err(why) => {
-                warning!("preflate cannot model {}: {}", it.name, why);
+                warning!("preflate cannot model {}: {}", item.name, why);
                 failed.push((i, format!("preflate cannot model it: {why}")));
             }
         }
@@ -58,20 +58,20 @@ pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deduction
     let mut closest = HashMap::new();
     let mut hints: Vec<Model> = Vec::new();
     let mut order = chosen(items, todo);
-    order.sort_by_key(|(_, it)| Reverse(it.comp.len()));
+    order.sort_by_key(|(_, item)| Reverse(item.comp.len()));
     let mut left = limits::max_search();
-    for (i, it) in order {
-        let size = to_u64(it.raw().len());
+    for (i, item) in order {
+        let size = to_u64(item.raw().len());
         if size > left {
             info!(
                 "{} is not searched for its compressor: the document's parts are past {} MiB",
-                it.name,
+                item.name,
                 limits::max_search() >> 20
             );
             continue;
         }
         left -= size;
-        let deduced = deduce::deduce(it.raw(), it.comp, &hints)?;
+        let deduced = deduce::deduce(item.raw(), item.comp, &hints)?;
         if let Some(model) = deduced.model {
             let bare = Model::bare(model.params);
             if hints.len() < limits::MAX_HINTS && !hints.contains(&bare) {
@@ -79,14 +79,14 @@ pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deduction
             }
             info!(
                 "Deduced {}: deflate={} events={} ({} tried)",
-                it.name,
+                item.name,
                 model.params_text(),
                 if model.events.is_empty() { "-".to_owned() } else { model.events_text() },
                 deduced.tried
             );
             found.insert(i, model);
         } else {
-            info!("No compressor model reproduces {} ({} tried)", it.name, deduced.tried);
+            info!("No compressor model reproduces {} ({} tried)", item.name, deduced.tried);
             closest.insert(i, deduced.nearest);
         }
     }
@@ -108,14 +108,14 @@ pub fn residuals(
     let mut out = BTreeMap::new();
     for (number, why) in todo {
         let i = *number;
-        let it = &items[i];
-        let (data, comp) = (it.raw(), it.comp);
+        let item = &items[i];
+        let (data, comp) = (item.raw(), item.comp);
         let default = [Model::bare(Params { engine: Engine::Zlib, level: 6, memlevel: 8, wbits: 15, strategy: 0 })];
         let near = models.get(&i).filter(|list| !list.is_empty()).map_or(&default[..], Vec::as_slice);
         let (model, patch) = deduce::best_residual(data, comp, near)?.expect("at least one model is tried");
         let have = deduce::compress(data, &model)?;
         if patch::apply_patch(&have, &patch)? != comp {
-            return Err(Error(format!("residual for {} does not rebuild it", it.name)));
+            return Err(Error(format!("residual for {} does not rebuild it", item.name)));
         }
         out.insert(i, (model, patch, why.clone()));
     }

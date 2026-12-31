@@ -4,6 +4,7 @@ use super::archive::{Item, SIG_EOCD64, SIG_EOCD64_LOC, U16_MAX, U32_MAX, locate,
 use super::tree::split_matches_at;
 use super::*;
 use crate::document::ziplayout::{SIG_CFH, SIG_EOCD, SIG_LFH};
+use crate::git::{MODE_FILE, MODE_TREE};
 use crate::limits;
 use crate::num::{to_u64, to_usize};
 use std::collections::HashSet;
@@ -143,7 +144,7 @@ fn a_tree_too_deep_or_too_large_is_not_kept() {
     let dir = env::temp_dir().join(format!("zippy-kept-{}", process::id()));
     let repo = Repository::init_bare(&dir).unwrap();
     let mut deep = repo.treebuilder(None).unwrap();
-    deep.insert("a.xml", repo.blob(b"text").unwrap(), 0o100_644).unwrap();
+    deep.insert("a.xml", repo.blob(b"text").unwrap(), MODE_FILE).unwrap();
     let mut id = deep.write().unwrap();
     let kept = |root, left: &mut usize| {
         let tree = repo.find_tree(root).unwrap();
@@ -152,7 +153,7 @@ fn a_tree_too_deep_or_too_large_is_not_kept() {
     assert!(kept(id, &mut 1) && !kept(id, &mut 0));
     for _ in 0..limits::MAX_NAME_DEPTH + 5 {
         let mut builder = repo.treebuilder(None).unwrap();
-        builder.insert("d", id, 0o040_000).unwrap();
+        builder.insert("d", id, MODE_TREE).unwrap();
         id = builder.write().unwrap();
     }
     assert!(!kept(id, &mut 1000));

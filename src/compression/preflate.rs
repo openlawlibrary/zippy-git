@@ -91,8 +91,8 @@ pub fn helper_main(cap: usize) -> i32 {
     memory::cap_allocations(cap.saturating_add(input.capacity()));
     match util::guard(|| recreate_one(plain, corrections).map_err(util::Error)) {
         Ok(out) => {
-            let mut so = io::stdout().lock();
-            i32::from(so.write_all(&out).and_then(|()| so.flush()).is_err())
+            let mut stdout = io::stdout().lock();
+            i32::from(stdout.write_all(&out).and_then(|()| stdout.flush()).is_err())
         }
         Err(err) => {
             eprintln!("{err}");
@@ -147,8 +147,7 @@ fn recreate_capped(plain: &[u8], corrections: &[u8]) -> result::Result<Vec<u8>, 
 pub fn recreate(pairs: &[(&[u8], &[u8])]) -> Result<Vec<Vec<u8>>> {
     threads::parallel(pairs.len(), |i| {
         // ZIPPY_DEBUG_FAIL=preflate-helper: the suite sends every rebuild through the helper
-        let always = cfg!(feature = "fault-injection")
-            && env::var("ZIPPY_DEBUG_FAIL").is_ok_and(|value| value == "preflate-helper");
+        let always = util::debug_fail("preflate-helper").is_err();
         let (plain, corrections) = pairs[i];
         if corrections.len() > INLINE_MAX || always {
             recreate_capped(plain, corrections)

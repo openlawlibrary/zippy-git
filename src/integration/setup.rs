@@ -4,7 +4,7 @@
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{env, thread};
+use std::{env, fmt, io, thread};
 
 use crate::storage::container;
 use crate::{git, util};
@@ -100,21 +100,122 @@ pub fn hook_text(name: &str) -> String {
     format!("#!/bin/sh\n{MARKER} ({name}): git zippy, then git-lfs\nprogram={program}\n{rest}")
 }
 
-/// 'missing', 'zippy', 'lfs' or 'foreign'.
-pub fn classify_hook(path: &Path) -> &'static str {
-    if !path.exists() {
-        return "missing";
+/// Whose hook a file is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HookKind {
+    /// There is none.
+    Missing,
+    /// git zippy's.
+    Zippy,
+    /// git-lfs's own, with nothing added to it.
+    Lfs,
+    /// Somebody else's.
+    Foreign,
+}
+
+impl fmt::Display for HookKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            HookKind::Missing => "missing",
+            HookKind::Zippy => "zippy",
+            HookKind::Lfs => "lfs",
+            HookKind::Foreign => "foreign",
+        })
     }
-    let Ok(bytes) = fs::read(path) else { return "foreign" };
+}
+
+/// Whose hook the file at `path` is.
+pub fn classify_hook(path: &Path) -> HookKind {
+    if !path.exists() {
+        return HookKind::Missing;
+    }
+    let Ok(bytes) = fs::read(path) else { return HookKind::Foreign };
     let body = String::from_utf8_lossy(&bytes);
     if body.contains(MARKER) {
-        return "zippy";
+        return HookKind::Zippy;
     }
     let lines: Vec<&str> = body.lines().filter(|line| !line.trim().is_empty() && !line.starts_with('#')).collect();
     if !lines.is_empty() && lines.iter().all(|line| line.contains("git-lfs") || line.contains("git lfs")) {
-        return "lfs";
+        return HookKind::Lfs;
     }
-    "foreign"
+    HookKind::Foreign
+}
+
+/// What set-up or removal did with one thing.
+pub enum Outcome {
+    /// A hook was written where there was none.
+    Installed,
+    /// Our own hook was written again.
+    Updated,
+    /// git-lfs's hook was replaced by ours, which runs it.
+    ReplacedLfs,
+    /// Somebody else's hook was replaced, because the user said so.
+    Overwritten,
+    /// A hook that earlier versions needed was removed.
+    Retired,
+    /// Somebody else's hook stays; it has to call ours.
+    LeftAlone {
+        /// the hook's file
+        path: PathBuf,
+        /// the line to add to it
+        command: String,
+    },
+    /// A hook could not be written.
+    NotWritten {
+        /// the hook's file
+        path: PathBuf,
+        /// what the system said
+        why: io::Error,
+    },
+    /// The user keeps the hooks elsewhere (`core.hooksPath`).
+    KeptElsewhere,
+    /// So many remotes were missing the parts at a fetch.
+    RefspecsAdded(usize),
+    /// Anything else, in words.
+    Other(String),
+}
+
+impl Outcome {
+    /// Whether it is as expected: the first filter run does not mention it.
+    fn is_routine(&self) -> bool {
+        matches!(self, Outcome::Installed | Outcome::Updated | Outcome::ReplacedLfs | Outcome::RefspecsAdded(0))
+    }
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::Installed => f.write_str("installed"),
+            Outcome::Updated => f.write_str("updated"),
+            Outcome::ReplacedLfs => f.write_str("replaced git-lfs's (ours runs it)"),
+            Outcome::Overwritten => f.write_str("overwritten (--force)"),
+            Outcome::Retired => f.write_str("removed (no longer used)"),
+            Outcome::LeftAlone { path, command } => {
+                write!(f, "left alone: {} is not git-zippy's; add this line to it: {command}", path.display())
+            }
+            Outcome::NotWritten { path, why } => write!(f, "NOT installed: cannot write {}: {why}", path.display()),
+            Outcome::KeptElsewhere => {
+                f.write_str("skipped: core.hooksPath is set; add the git zippy hooks there by hand")
+            }
+            Outcome::RefspecsAdded(count) => write!(f, "{count} added"),
+            Outcome::Other(text) => f.write_str(text),
+        }
+    }
+}
+
+/// One line of the report on set-up or removal.
+pub struct Step {
+    /// a hook's name, or what else it is about
+    pub what: String,
+    /// what was done
+    pub outcome: Outcome,
+}
+
+impl Step {
+    /// The step that did `outcome` with `what`.
+    fn new(what: &str, outcome: Outcome) -> Step {
+        Step { what: what.to_owned(), outcome }
+    }
 }
 
 /// The folder to install hooks in; None when the user keeps hooks elsewhere (`core.hooksPath`).
@@ -127,59 +228,50 @@ pub fn hooks_dir(repo_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Install or update the hooks; `force` also replaces a hook of someone else.
-/// Returns each hook's name and what was done with it.
-pub fn install_hooks(repo_dir: &Path, force: bool) -> Vec<(String, String)> {
-    let mut result = Vec::new();
-    let Some(hdir) = hooks_dir(repo_dir) else {
-        return HOOK_NAMES
-            .iter()
-            .map(|name| {
-                ((*name).to_owned(), "skipped: core.hooksPath is set; add the git zippy hooks there by hand".to_owned())
-            })
-            .collect();
+pub fn install_hooks(repo_dir: &Path, force: bool) -> Vec<Step> {
+    let Some(folder) = hooks_dir(repo_dir) else {
+        return HOOK_NAMES.iter().map(|name| Step::new(name, Outcome::KeptElsewhere)).collect();
     };
-    util::best_effort(fs::create_dir_all(&hdir));
+    util::best_effort(fs::create_dir_all(&folder));
+    let mut steps = Vec::new();
     for name in RETIRED_HOOKS {
-        if classify_hook(&hdir.join(name)) == "zippy" {
-            util::best_effort(fs::remove_file(hdir.join(name)));
-            result.push((name.to_owned(), "removed (no longer used)".to_owned()));
+        if classify_hook(&folder.join(name)) == HookKind::Zippy {
+            util::best_effort(fs::remove_file(folder.join(name)));
+            steps.push(Step::new(name, Outcome::Retired));
         }
     }
     for name in HOOK_NAMES {
-        let path = hdir.join(name);
+        let path = folder.join(name);
         let kind = classify_hook(&path);
-        if kind == "foreign" && !force {
-            result.push((
-                name.to_owned(),
-                format!(
-                    "left alone: {} is not git-zippy's; add this line to it: {}",
-                    path.display(),
-                    hook_command(name)
-                ),
-            ));
-            continue;
-        }
-        if let Err(err) = fs::write(&path, hook_text(name)) {
-            result.push((name.to_owned(), format!("NOT installed: cannot write {}: {err}", path.display())));
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            util::best_effort(fs::set_permissions(&path, fs::Permissions::from_mode(0o755)));
-        }
-        if kind == "lfs" {
-            git::run(&["config", "zippy.replacedLfsHooks", "true"], Some(repo_dir));
-        }
-        let what = match kind {
-            "missing" => "installed",
-            "zippy" => "updated",
-            "lfs" => "replaced git-lfs's (ours runs it)",
-            _ => "overwritten (--force)",
+        let outcome = if kind == HookKind::Foreign && !force {
+            Outcome::LeftAlone { path, command: hook_command(name) }
+        } else if let Err(why) = write_hook(&path, name) {
+            Outcome::NotWritten { path, why }
+        } else {
+            match kind {
+                HookKind::Missing => Outcome::Installed,
+                HookKind::Zippy => Outcome::Updated,
+                HookKind::Lfs => {
+                    git::run(&["config", "zippy.replacedLfsHooks", "true"], Some(repo_dir));
+                    Outcome::ReplacedLfs
+                }
+                HookKind::Foreign => Outcome::Overwritten,
+            }
         };
-        result.push((name.to_owned(), what.to_owned()));
+        steps.push(Step::new(name, outcome));
     }
-    result
+    steps
+}
+
+/// Write the hook `name` to `path`, as a file that can be run.
+fn write_hook(path: &Path, name: &str) -> io::Result<()> {
+    fs::write(path, hook_text(name))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        util::best_effort(fs::set_permissions(path, fs::Permissions::from_mode(0o755)));
+    }
+    Ok(())
 }
 
 /// What makes `git fetch` also fetch the parts of `remote`'s documents.
@@ -237,10 +329,10 @@ fn hide_private_refs(repo_dir: &Path) -> bool {
     HIDDEN.into_iter().all(|refname| have.lines().any(|line| line == refname))
 }
 
-/// Set the repository up (hooks, fetch, config). Returns what was done, by name.
-pub fn setup_repo(repo_dir: &Path, force: bool) -> Vec<(String, String)> {
+/// Set the repository up (hooks, fetch, config).
+pub fn setup_repo(repo_dir: &Path, force: bool) -> Vec<Step> {
     let mut report = install_hooks(repo_dir, force);
-    report.push(("refspecs".into(), format!("{} added", add_refspecs(repo_dir))));
+    report.push(Step::new("refspecs", Outcome::RefspecsAdded(add_refspecs(repo_dir))));
     let hidden = hide_private_refs(repo_dir);
     ignore_logs(repo_dir);
     // not marked as set up while the refs of unpushed versions are served:
@@ -248,7 +340,7 @@ pub fn setup_repo(repo_dir: &Path, force: bool) -> Vec<(String, String)> {
     if hidden {
         git::run(&["config", "zippy.setup", SETUP_VERSION], Some(repo_dir));
     } else {
-        report.push(("transfer.hideRefs".into(), "NOT set; will be tried again".into()));
+        report.push(Step::new("transfer.hideRefs", Outcome::Other("NOT set; will be tried again".into())));
     }
     git::run(&["config", "zippy.exe", &exe().to_string_lossy()], Some(repo_dir));
     record_hooks_state(repo_dir);
@@ -357,26 +449,21 @@ pub fn ensure_repo(repo_dir: &Path) {
     let report = setup_repo(repo_dir, false);
     let notes: Vec<String> = report
         .iter()
-        .filter(|(_, done)| {
-            !(done.starts_with("installed")
-                || done.starts_with("updated")
-                || done.starts_with("replaced")
-                || done.starts_with("0 "))
-        })
-        .map(|(what, done)| format!("\n[zippy]   {what}: {done}"))
+        .filter(|step| !step.outcome.is_routine())
+        .map(|step| format!("\n[zippy]   {}: {}", step.what, step.outcome))
         .collect();
     eprintln!("[zippy] set up this repository (hooks, container fetch){}", notes.concat());
 }
 
-/// Undo `setup_repo`. Returns what was done, by name; the documents' parts stay.
-pub fn remove_repo(repo_dir: &Path) -> Vec<(String, String)> {
-    let mut result = Vec::new();
+/// Undo `setup_repo`; the documents' parts stay.
+pub fn remove_repo(repo_dir: &Path) -> Vec<Step> {
+    let mut steps = Vec::new();
     let hooks = hooks_dir(repo_dir);
     let mut removed_ours = false;
     for name in HOOK_NAMES.into_iter().chain(RETIRED_HOOKS) {
         let there = hooks.as_ref().map(|folder| folder.join(name)).filter(|path| path.exists());
         let what = match there {
-            Some(path) if classify_hook(&path) == "zippy" => {
+            Some(path) if classify_hook(&path) == HookKind::Zippy => {
                 util::best_effort(fs::remove_file(path));
                 removed_ours = true;
                 "removed"
@@ -385,7 +472,7 @@ pub fn remove_repo(repo_dir: &Path) -> Vec<(String, String)> {
             None if RETIRED_HOOKS.contains(&name) => continue,
             None => "none",
         };
-        result.push((name.to_owned(), what.to_owned()));
+        steps.push(Step::new(name, Outcome::Other(what.to_owned())));
     }
     for remote in git::run(&["remote"], Some(repo_dir)).1.split_whitespace() {
         git::run(
@@ -396,20 +483,20 @@ pub fn remove_repo(repo_dir: &Path) -> Vec<(String, String)> {
     git::run(&["config", "--unset", "zippy.setup"], Some(repo_dir));
     git::run(&["config", "--unset", "zippy.exe"], Some(repo_dir));
     git::run(&["config", "--unset", "zippy.hooks"], Some(repo_dir));
-    result.push(("refspecs".into(), "removed".into()));
+    steps.push(Step::new("refspecs", Outcome::Other("removed".into())));
     // transfer.hideRefs stays: the refs below stay too, and stay private
     let held: Vec<&str> = HIDDEN
         .into_iter()
         .filter(|refname| git::run(&["rev-parse", "--verify", "--quiet", refname], Some(repo_dir)).0)
         .collect();
     if removed_ours && !held.is_empty() {
-        result.push((
-            "unpushed".into(),
-            format!(
+        steps.push(Step::new(
+            "unpushed",
+            Outcome::Other(format!(
                 "{} still hold(s) document versions that were never pushed; nothing stops 'git push --mirror' \
                  from publishing them now. To drop them: git update-ref -d <ref>",
                 held.join(" and ")
-            ),
+            )),
         ));
     }
     let lfs_in_use = uses_lfs(repo_dir);
@@ -419,16 +506,16 @@ pub fn remove_repo(repo_dir: &Path) -> Vec<(String, String)> {
     // or pushes stop uploading LFS objects.
     if removed_ours && lfs_in_use {
         let restored = git::run(&["lfs", "update"], Some(repo_dir)).0;
-        result.push((
-            "git-lfs".into(),
-            if restored {
+        steps.push(Step::new(
+            "git-lfs",
+            Outcome::Other(if restored {
                 "its hooks restored (git lfs update)".into()
             } else {
                 "this repository uses LFS and its hooks could NOT be restored; run: git lfs update".into()
-            },
+            }),
         ));
     }
-    result
+    steps
 }
 
 /// Whether git-lfs itself is in use here (its hooks must exist once ours

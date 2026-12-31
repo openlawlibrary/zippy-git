@@ -39,12 +39,12 @@ struct Stream<'items, 'doc> {
 /// The entries that have deflate data, largest first.
 fn deflated_streams<'items, 'doc>(items: &'items [Item<'doc>]) -> Vec<Stream<'items, 'doc>> {
     let mut deflated: Vec<(usize, &Item)> =
-        items.iter().enumerate().filter(|(_, it)| it.deflated() && !it.comp.is_empty()).collect();
-    deflated.sort_by_key(|(_, it)| Reverse(it.comp.len()));
+        items.iter().enumerate().filter(|(_, item)| item.deflated() && !item.comp.is_empty()).collect();
+    deflated.sort_by_key(|(_, item)| Reverse(item.comp.len()));
     deflated
         .into_iter()
         .map(|(index, item)| {
-            let (empty, flushes) = match breaks::empty_blocks(item.comp, item.usize_) {
+            let (empty, flushes) = match breaks::empty_blocks(item.comp, item.unpacked) {
                 Ok(blocks) => blocks,
                 Err(err) => {
                     warning!("block scan failed for {}: {}", item.name, err);
@@ -70,7 +70,7 @@ fn fit_entry(stream: &Stream, profile: &Profile, allow_fit: bool) -> Result<Opti
     if !(allow_fit && profiles::fittable(profile)) {
         return Ok(None);
     }
-    Ok(breaks::fit_breaks(raw, comp, stream.item.usize_, profile.level, profile.memlevel, profile.strategy)?
+    Ok(breaks::fit_breaks(raw, comp, stream.item.unpacked, profile.level, profile.memlevel, profile.strategy)?
         .map(Breaks::block_ends))
 }
 
@@ -78,9 +78,9 @@ fn fit_entry(stream: &Stream, profile: &Profile, allow_fit: bool) -> Result<Opti
 pub type Assign = BTreeMap<usize, (&'static str, Breaks)>;
 
 /// The profiles by how much of the entry each reproduces, most first; ties keep their order.
-fn ranked(profs: Vec<&'static Profile>, stream: &Stream) -> Result<Vec<&'static Profile>> {
-    let mut scored = Vec::with_capacity(profs.len());
-    for profile in profs {
+fn ranked(candidates: Vec<&'static Profile>, stream: &Stream) -> Result<Vec<&'static Profile>> {
+    let mut scored = Vec::with_capacity(candidates.len());
+    for profile in candidates {
         scored.push((Reverse(profiles::matching_prefix(stream.item.raw(), stream.item.comp, profile)?), profile));
     }
     scored.sort_by_key(|(prefix, _)| *prefix);

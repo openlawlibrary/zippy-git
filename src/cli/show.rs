@@ -70,11 +70,11 @@ fn attributes(repo: &Path) {
 
 /// Whether the hooks run zippy and a fetch brings the parts.
 fn hooks_and_remotes(repo: &Path) {
-    let hdir = setup::hooks_dir(repo);
+    let folder = setup::hooks_dir(repo);
     for name in setup::HOOK_NAMES {
-        let state = match &hdir {
-            Some(path) => setup::classify_hook(&path.join(name)),
-            None => "core.hooksPath is set",
+        let state = match &folder {
+            Some(path) => setup::classify_hook(&path.join(name)).to_string(),
+            None => "core.hooksPath is set".to_owned(),
         };
         println!("hook {name:<12} {state}");
     }

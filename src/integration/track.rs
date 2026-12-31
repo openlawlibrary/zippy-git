@@ -7,6 +7,7 @@ use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::document::pointer::POINTER_MAGIC;
 use crate::git;
 use crate::num::to_u64;
 use crate::storage::{container, lfs};
@@ -33,8 +34,7 @@ pub fn escape(pattern: &str) -> String {
 struct Lines {
     /// The lines without their ends.
     rows: Vec<Vec<u8>>,
-    /// Whether to write lines with \r
-    /// , as they were.
+    /// Whether the lines end in CR LF; they are written back the same way.
     crlf: bool,
     /// Whether the file was there.
     existed: bool,
@@ -202,7 +202,7 @@ pub fn track(repo_dir: &Path, patterns: &[String], lfs: Option<&str>) -> Result<
     }
     report.extend(ignore_lock_files(repo_dir)?);
     for pattern in patterns {
-        let n = git::run(&["ls-files", "--", pattern], Some(repo_dir)).1.split_whitespace().count();
+        let n = git::run(&["ls-files", "-z", "--", pattern], Some(repo_dir)).1.split_terminator('\0').count();
         if n > 0 {
             report.push(format!(
                 "{n} file(s) matching \"{pattern}\" are already committed; they stay as they are until they change. To store them unpacked now: git zippy convert \"{pattern}\""
@@ -358,8 +358,8 @@ pub fn pointer_files(top: &Path, pathspecs: &[String], cwd: Option<&Path>) -> Re
         }
         if let Ok(mut file) = File::open(top.join(path)) {
             use std::io::Read as _;
-            let mut head = [0_u8; 13];
-            if file.read_exact(&mut head).is_ok() && &head == b"ZIPPY-POINTER" {
+            let mut head = [0_u8; POINTER_MAGIC.len()];
+            if file.read_exact(&mut head).is_ok() && head == *POINTER_MAGIC.as_bytes() {
                 candidates.push(path.clone());
             }
         }

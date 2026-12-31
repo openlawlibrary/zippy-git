@@ -36,11 +36,11 @@ impl Breaks {
 }
 
 /// Distinct interior block boundaries, in order of appearance.
-pub fn block_ends(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
+pub fn block_ends(comp: &[u8], unpacked: u64) -> Result<Vec<u64>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for offset in scan_boundaries(comp, usize_)? {
-        if 0 < offset && offset < usize_ && seen.insert(offset) {
+    for offset in scan_boundaries(comp, unpacked)? {
+        if 0 < offset && offset < unpacked && seen.insert(offset) {
             out.push(offset);
         }
     }
@@ -49,8 +49,8 @@ pub fn block_ends(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
 
 /// (any empty block at all, offsets of the empty blocks inside the stream,
 /// excluding the one at the very end), from one scan.
-pub fn empty_blocks(comp: &[u8], usize_: u64) -> Result<(bool, Vec<u64>)> {
-    let offs = scan_boundaries(comp, usize_)?;
+pub fn empty_blocks(comp: &[u8], unpacked: u64) -> Result<(bool, Vec<u64>)> {
+    let offs = scan_boundaries(comp, unpacked)?;
     let mut dups: Vec<u64> = offs
         .iter()
         .zip(offs.iter().skip(1))
@@ -60,14 +60,14 @@ pub fn empty_blocks(comp: &[u8], usize_: u64) -> Result<(bool, Vec<u64>)> {
     dups.sort_unstable();
     dups.dedup();
     let any = !dups.is_empty();
-    Ok((any, dups.into_iter().filter(|&offset| offset != usize_).collect()))
+    Ok((any, dups.into_iter().filter(|&offset| offset != unpacked).collect()))
 }
 
-/// Raw deflate with a block forced to end at each offset in `brks`.
+/// Raw deflate with a block forced to end at each offset in `breaks`.
 #[expect(clippy::indexing_slicing, reason = "Each offset is checked against the one before it and the data's end")]
 pub fn stream_with_breaks(
     data: &[u8],
-    brks: &[u64],
+    breaks: &[u64],
     level: i32,
     memlevel: i32,
     strategy: i32,
@@ -77,7 +77,7 @@ pub fn stream_with_breaks(
     let mut buf = Vec::with_capacity(STREAM_CHUNK);
     let n = to_u64(data.len());
     let mut prev = 0_u64;
-    for off in brks.iter().copied().chain(iter::once(n)) {
+    for off in breaks.iter().copied().chain(iter::once(n)) {
         if off < prev || off > n {
             return Err(Error(format!("block break {off} out of order or past end of data")));
         }
@@ -110,17 +110,17 @@ fn differs(target: &[u8], at: usize, bytes: &[u8]) -> bool {
 }
 
 /// The minimal set of forced breaks that reproduces `target`, or None when
-/// this profile cannot produce it (`fit_breaks`). Each round confirms one
+/// this profile cannot produce it. Each round confirms one
 /// break or rejects the profile.
 pub fn fit_breaks(
     data: &[u8],
     target: &[u8],
-    usize_: u64,
+    unpacked: u64,
     level: i32,
     memlevel: i32,
     strategy: i32,
 ) -> Result<Option<Vec<u64>>> {
-    fit_within(data, target, usize_, (level, memlevel, strategy), limits::fit_budget(data.len()))
+    fit_within(data, target, unpacked, (level, memlevel, strategy), limits::fit_budget(data.len()))
 }
 
 /// `work`: the bytes all rounds together may compress. A round can compress
@@ -133,21 +133,21 @@ pub fn fit_breaks(
 fn fit_within(
     data: &[u8],
     target: &[u8],
-    usize_: u64,
+    unpacked: u64,
     (level, memlevel, strategy): (i32, i32, i32),
     mut work: u64,
 ) -> Result<Option<Vec<u64>>> {
-    let Ok(want) = block_ends(target, usize_) else { return Ok(None) };
+    let Ok(want) = block_ends(target, unpacked) else { return Ok(None) };
     // one round per block end: a stream cut into very many blocks is left to the later tiers
     if want.len() > limits::MAX_FIT_POINTS {
         return Ok(None);
     }
     let n = data.len();
-    let mut brks: Vec<u64> = Vec::new();
+    let mut breaks: Vec<u64> = Vec::new();
     let mut snap = Deflater::new(Engine::Zlib, level, 15, memlevel, strategy)?;
     let mut snap_in = 0_usize;
     let mut snap_len = 0_usize;
-    let mut parked = BlockInflater::new(to_usize(usize_))?;
+    let mut parked = BlockInflater::new(to_usize(unpacked))?;
     // each round takes at least one block end off the list, and none is left at the end
     loop {
         let mut co = snap.try_clone()?;
@@ -171,7 +171,7 @@ fn fit_within(
             co.flush(Z_FINISH, &mut new)?;
             finished = true;
             if snap_len + new.len() == target.len() && target[snap_len..] == new[..] {
-                return Ok(Some(brks));
+                return Ok(Some(breaks));
             }
         }
         let ahead: Vec<u64> = want.iter().copied().filter(|&offset| offset > to_u64(snap_in)).collect();
@@ -182,7 +182,7 @@ fn fit_within(
         let mut matching;
         loop {
             seen.extend(
-                probe.feed(&new[fed..])?.into_iter().filter(|&offset| to_u64(snap_in) < offset && offset < usize_),
+                probe.feed(&new[fed..])?.into_iter().filter(|&offset| to_u64(snap_in) < offset && offset < unpacked),
             );
             fed = new.len();
             reached = seen.iter().copied().collect();
@@ -219,7 +219,7 @@ fn fit_within(
         if differs(target, snap_len, &piece) {
             return Ok(None);
         }
-        brks.push(to_u64(nxt));
+        breaks.push(to_u64(nxt));
         parked.feed(&piece)?;
         snap = forced;
         snap_in = nxt;

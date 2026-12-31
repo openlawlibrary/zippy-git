@@ -9,6 +9,7 @@ pub use parse::{parse, unknown_profile};
 pub use write::write;
 
 use crate::compression::breaks::Breaks;
+use crate::limits;
 use crate::util::Error;
 
 /// The first word of every pointer: how one is told from a document.
@@ -167,7 +168,7 @@ pub fn is_pointer(data: &[u8]) -> bool {
 
 /// The TREE line of a pointer, without parsing the rest.
 pub fn tree_of_pointer(data: &[u8]) -> Option<String> {
-    if data.len() > crate::MAX_POINTER_BYTES || !is_pointer(data) {
+    if data.len() > limits::MAX_POINTER_BYTES || !is_pointer(data) {
         return None;
     }
     let text = String::from_utf8_lossy(data);

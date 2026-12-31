@@ -176,17 +176,17 @@ fn new_co(params: &Params) -> Result<Deflater> {
 
 /// Compresses `data[start..end]` in pieces of `chunk` bytes, appending to `out`.
 #[expect(clippy::indexing_slicing, reason = "Callers pass offsets inside the data, the smaller one first")]
-fn feed(co: &mut Deflater, data: &[u8], start: usize, end: usize, chunk: usize, out: &mut Vec<u8>) -> Result<()> {
+fn feed(deflater: &mut Deflater, data: &[u8], start: usize, end: usize, chunk: usize, out: &mut Vec<u8>) -> Result<()> {
     for piece in data[start..end].chunks(chunk) {
-        co.compress(piece, out)?;
+        deflater.compress(piece, out)?;
     }
     Ok(())
 }
 
 /// Flushes once for each letter in `modes`, appending to `out`.
-fn flushes(co: &mut Deflater, modes: &str, out: &mut Vec<u8>) -> Result<()> {
+fn flushes(deflater: &mut Deflater, modes: &str, out: &mut Vec<u8>) -> Result<()> {
     for byte in modes.bytes() {
-        co.flush(mode(byte), out)?;
+        deflater.flush(mode(byte), out)?;
     }
     Ok(())
 }
@@ -195,7 +195,7 @@ fn flushes(co: &mut Deflater, modes: &str, out: &mut Vec<u8>) -> Result<()> {
 /// (sink returns false to stop).
 #[expect(clippy::indexing_slicing, reason = "Each event is checked against the one before and the data's end")]
 pub fn stream(data: &[u8], model: &Model, sink: crate::compression::profiles::Sink) -> Result<bool> {
-    let mut co = new_co(&model.params)?;
+    let mut deflater = new_co(&model.params)?;
     let mut buf = Vec::with_capacity(STREAM_CHUNK);
     let mut prev = 0_usize;
     for (offset, modes) in &model.events {
@@ -205,14 +205,14 @@ pub fn stream(data: &[u8], model: &Model, sink: crate::compression::profiles::Si
         }
         for piece in data[prev..off].chunks(STREAM_CHUNK) {
             buf.clear();
-            co.compress(piece, &mut buf)?;
+            deflater.compress(piece, &mut buf)?;
             if !buf.is_empty() && !sink(&buf) {
                 return Ok(false);
             }
         }
         for byte in modes.bytes() {
             buf.clear();
-            co.flush(mode(byte), &mut buf)?;
+            deflater.flush(mode(byte), &mut buf)?;
             if !buf.is_empty() && !sink(&buf) {
                 return Ok(false);
             }
@@ -221,13 +221,13 @@ pub fn stream(data: &[u8], model: &Model, sink: crate::compression::profiles::Si
     }
     for piece in data[prev..].chunks(STREAM_CHUNK) {
         buf.clear();
-        co.compress(piece, &mut buf)?;
+        deflater.compress(piece, &mut buf)?;
         if !buf.is_empty() && !sink(&buf) {
             return Ok(false);
         }
     }
     buf.clear();
-    co.flush(Z_FINISH, &mut buf)?;
+    deflater.flush(Z_FINISH, &mut buf)?;
     Ok(buf.is_empty() || sink(&buf))
 }
 
@@ -245,9 +245,9 @@ pub fn compress(data: &[u8], model: &Model) -> Result<Vec<u8>> {
 
 /// The smallest window that reaches over the whole part: larger ones write the same stream.
 fn effective_wbits(unpacked: usize) -> i32 {
-    for wb in 9..16 {
-        if unpacked + 262 <= (1_usize << wb) {
-            return wb;
+    for wbits in 9..16 {
+        if unpacked + 262 <= (1_usize << wbits) {
+            return wbits;
         }
     }
     15
@@ -256,7 +256,7 @@ fn effective_wbits(unpacked: usize) -> i32 {
 /// Every parameter set worth trying, in canonical order.
 pub fn candidates(unpacked: usize) -> Vec<Params> {
     let eff = effective_wbits(unpacked);
-    let wbits: Vec<i32> = CANONICAL_WBITS.iter().copied().filter(|&wb| wb == 15 || wb < eff).collect();
+    let windows: Vec<i32> = CANONICAL_WBITS.iter().copied().filter(|&wbits| wbits == 15 || wbits < eff).collect();
     let mut out = Vec::new();
     for engine in CANONICAL_ENGINES {
         for strategy in CANONICAL_STRATEGIES {
@@ -271,11 +271,11 @@ pub fn candidates(unpacked: usize) -> Vec<Params> {
                     continue;
                 }
                 for memlevel in CANONICAL_MEMLEVELS {
-                    for &wb in &wbits {
-                        if (strategy == 2 || strategy == 3) && wb != 15 {
+                    for &wbits in &windows {
+                        if (strategy == 2 || strategy == 3) && wbits != 15 {
                             continue;
                         }
-                        out.push(Params { engine, level, memlevel, wbits: wb, strategy });
+                        out.push(Params { engine, level, memlevel, wbits, strategy });
                     }
                 }
             }
@@ -428,7 +428,7 @@ struct Fit<'data> {
 /// A copy of the fit's compressor that runs on without another flush.
 struct Ahead {
     /// The compressor.
-    co: Deflater,
+    deflater: Deflater,
     /// What it wrote after the last flush found.
     out: Vec<u8>,
     /// Bytes of the data it has read.
@@ -443,7 +443,7 @@ impl Ahead {
     /// Ends the stream.
     fn finish(&mut self) -> Result<()> {
         self.finished = true;
-        self.co.flush(Z_FINISH, &mut self.out)
+        self.deflater.flush(Z_FINISH, &mut self.out)
     }
 }
 
@@ -456,7 +456,7 @@ impl Fit<'_> {
             return Ok(false);
         }
         let end = (ahead.pos + STREAM_CHUNK).min(self.data.len());
-        ahead.co.compress(&self.data[ahead.pos..end], &mut ahead.out)?;
+        ahead.deflater.compress(&self.data[ahead.pos..end], &mut ahead.out)?;
         ahead.pos = end;
         Ok(true)
     }
@@ -465,8 +465,13 @@ impl Fit<'_> {
     /// of the data. None when the budget is spent.
     #[expect(clippy::indexing_slicing, reason = "The output only grows, so its earlier length is inside")]
     fn run_on(&mut self) -> Result<Option<Ahead>> {
-        let mut ahead =
-            Ahead { co: self.snap.try_clone()?, out: Vec::new(), pos: self.snap_in, diverged: false, finished: false };
+        let mut ahead = Ahead {
+            deflater: self.snap.try_clone()?,
+            out: Vec::new(),
+            pos: self.snap_in,
+            diverged: false,
+            finished: false,
+        };
         while ahead.pos < self.data.len() && !ahead.diverged {
             let before = ahead.out.len();
             if !self.step(&mut ahead)? {
@@ -483,10 +488,10 @@ impl Fit<'_> {
     /// of `tails_list` before the end gives the rest of the target.
     fn ending(&self, ahead: &Ahead, tails_list: &[String]) -> Result<Option<Model>> {
         for tail in tails_list {
-            let mut co = ahead.co.try_clone()?;
+            let mut deflater = ahead.deflater.try_clone()?;
             let mut bytes = ahead.out.clone();
-            flushes(&mut co, tail, &mut bytes)?;
-            co.flush(Z_FINISH, &mut bytes)?;
+            flushes(&mut deflater, tail, &mut bytes)?;
+            deflater.flush(Z_FINISH, &mut bytes)?;
             if self.snap_len + bytes.len() == self.target.len() && !differs(self.target, self.snap_len, &bytes) {
                 let mut events = self.events.clone();
                 if !tail.is_empty() {
@@ -664,7 +669,7 @@ fn lookahead(
     reason = "The events come from the target's own block ends: going up, inside the data; the rest is cut to length"
 )]
 fn score_model(data: &[u8], target: &[u8], model: &Model) -> Result<usize> {
-    let mut co = new_co(&model.params)?;
+    let mut deflater = new_co(&model.params)?;
     let mut pos = 0_usize;
     let mut prev = 0_usize;
     let mut buf = Vec::with_capacity(SCORE_CHUNK * 2);
@@ -681,25 +686,25 @@ fn score_model(data: &[u8], target: &[u8], model: &Model) -> Result<usize> {
         let off = to_usize(*offset);
         for piece in data[prev..off].chunks(SCORE_CHUNK) {
             buf.clear();
-            co.compress(piece, &mut buf)?;
+            deflater.compress(piece, &mut buf)?;
             check!();
         }
         for byte in modes.bytes() {
             buf.clear();
-            co.flush(mode(byte), &mut buf)?;
+            deflater.flush(mode(byte), &mut buf)?;
             check!();
         }
         prev = off;
     }
     for piece in data[prev..].chunks(SCORE_CHUNK) {
         buf.clear();
-        co.compress(piece, &mut buf)?;
+        deflater.compress(piece, &mut buf)?;
         check!();
     }
     let rest = &target[pos.min(target.len())..];
-    let mut other = co.try_clone()?;
+    let mut other = deflater.try_clone()?;
     let mut fin = Vec::new();
-    co.flush(Z_FINISH, &mut fin)?;
+    deflater.flush(Z_FINISH, &mut fin)?;
     if fin == rest {
         return Ok(target.len());
     }
@@ -756,12 +761,12 @@ fn score_bare(data: &[u8], target: &[u8], guesses: &[Vec<(u64, String)>], bare: 
     let mut guess: Vec<(u64, String)> = Vec::new();
     for events in guesses {
         let model = Model { params: bare, events: events.clone() };
-        let Ok(sc) = score_model(data, target, &model) else { continue };
-        if sc == target.len() {
+        let Ok(matching) = score_model(data, target, &model) else { continue };
+        if matching == target.len() {
             return Outcome::Exact(model);
         }
-        if to_i64(sc) > got {
-            got = to_i64(sc);
+        if to_i64(matching) > got {
+            got = to_i64(matching);
             guess.clone_from(events);
         }
     }
@@ -902,14 +907,14 @@ impl Search<'_> {
 
     /// Scores and fits the models that earlier parts of the document had, one by one.
     fn try_hints(&mut self, hints: &[Model]) -> Result<Option<Model>> {
-        let nh = to_i64(hints.len());
+        let count = to_i64(hints.len());
         for (i, hint) in hints.iter().enumerate() {
             if let Entry::Vacant(slot) = self.scored.entry(hint.params) {
                 self.tried += 1;
                 match score_bare(self.data, self.target, &self.guesses, hint.params) {
                     Outcome::Exact(model) => return Ok(Some(model)),
                     Outcome::Score(got, guess) => {
-                        slot.insert(Scored { neg: -got, order: -nh + to_i64(i), bare: hint.params, guess });
+                        slot.insert(Scored { neg: -got, order: -count + to_i64(i), bare: hint.params, guess });
                     }
                 }
             }
@@ -968,9 +973,9 @@ impl Search<'_> {
     fn best_families(&self) -> Vec<Family> {
         let mut families = Vec::new();
         for entry in self.ranked() {
-            let fam = family(&entry.bare);
-            if !families.contains(&fam) {
-                families.push(fam);
+            let found = family(&entry.bare);
+            if !families.contains(&found) {
+                families.push(found);
             }
             if families.len() >= COARSE_KEEP {
                 break;

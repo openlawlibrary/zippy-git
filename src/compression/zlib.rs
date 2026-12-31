@@ -653,15 +653,15 @@ impl BlockInflater {
 
 /// Uncompressed offset of EVERY deflate block end in the stream, in order,
 /// duplicates included.
-pub fn scan_boundaries(comp: &[u8], usize_: u64) -> Result<Vec<u64>> {
-    if usize_ == 0 || comp.is_empty() {
+pub fn scan_boundaries(comp: &[u8], unpacked: u64) -> Result<Vec<u64>> {
+    if unpacked == 0 || comp.is_empty() {
         return Ok(Vec::new());
     }
     // zlib's counters here are 32 bits
-    if usize_ > to_u64(max_inflated(comp.len())).min(u64::from(u32::MAX)) || comp.len() > to_usize(u32::MAX) {
+    if unpacked > to_u64(max_inflated(comp.len())).min(u64::from(u32::MAX)) || comp.len() > to_usize(u32::MAX) {
         return Err(Error("the declared size is more than the stream can unpack to".into()));
     }
-    let mut dst = vec![0_u8; to_usize(usize_)];
+    let mut dst = vec![0_u8; to_usize(unpacked)];
     let mut inflater = Inflater::new()?;
     inflater.0.next_in = comp.as_ptr();
     inflater.0.avail_in = to_u32(comp.len());

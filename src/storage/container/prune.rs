@@ -30,14 +30,14 @@ pub fn prune(repo: &Repository) -> Result<(usize, usize)> {
         tips.extend(logged(repo, repo, &name));
     }
     let mut in_use: BTreeSet<String> = BTreeSet::new();
-    for wt in worktree_repos(repo) {
+    for worktree in worktree_repos(repo) {
         // other worktrees' HEADs (branches are shared refs, detached HEADs are not)
-        if let Ok(commit) = wt.head().and_then(|reference| reference.peel_to_commit()) {
+        if let Ok(commit) = worktree.head().and_then(|reference| reference.peel_to_commit()) {
             tips.insert(commit.id());
         }
-        tips.extend(logged(repo, &wt, "HEAD"));
+        tips.extend(logged(repo, &worktree, "HEAD"));
         // a pointer that is staged (or left in the index by reset --soft) names its tree
-        for entry in wt.index()?.iter() {
+        for entry in worktree.index()?.iter() {
             if let BlobKind::Pointer(tree_id) = blob_kind(repo, entry.id, || false)
                 && pending.contains(&tree_id)
             {

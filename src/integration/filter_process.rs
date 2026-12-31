@@ -385,8 +385,8 @@ impl<R: Read, W: Write> Filter<R, W> {
 
     /// Turn a document into its pointer.
     fn clean(&mut self, path: &str, data: &[u8]) -> Result<()> {
-        if let Ok(mut idx) = self.repo.index() {
-            util::best_effort(idx.read(false));
+        if let Ok(mut index) = self.repo.index() {
+            util::best_effort(index.read(false));
         }
         let cleaned = util::guard(|| Ok(clean::clean_bytes(&self.repo, path, data)))
             .unwrap_or_else(|err| Err(clean::CleanError::Failed(err)));

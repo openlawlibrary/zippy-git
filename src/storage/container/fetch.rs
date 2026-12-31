@@ -74,7 +74,7 @@ fn fetch_for_tree_now(repo: &Repository, oid: &str) -> bool {
     if remotes.is_empty() {
         remotes.push("origin".into());
     }
-    let gd = repo.path().to_path_buf();
+    let git_dir = repo.path().to_path_buf();
     for name in remotes {
         // Once per remote and process: a second fetch cannot bring a tree the
         // first one did not (a checkout of 20k documents whose trees were
@@ -96,7 +96,7 @@ fn fetch_for_tree_now(repo: &Repository, oid: &str) -> bool {
             Err(err) => log(&format!("fetching {REF} from {name} failed: {err}")),
             _ => {}
         }
-        if let Ok(fresh) = Repository::open(&gd)
+        if let Ok(fresh) = Repository::open(&git_dir)
             && exists(&fresh, oid)
         {
             log(&format!("parts tree {oid:.12} fetched with the {name} container"));

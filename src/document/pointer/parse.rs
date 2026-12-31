@@ -576,8 +576,8 @@ impl<'text> Parser<'text> {
 
 /// The pointer this text is, or the first thing that is wrong with it.
 pub fn parse(text: &str) -> Result<Pointer> {
-    if text.len() > crate::MAX_POINTER_BYTES {
-        return Err(perr(format!("pointer is larger than {} bytes", crate::MAX_POINTER_BYTES)));
+    if text.len() > limits::MAX_POINTER_BYTES {
+        return Err(perr(format!("pointer is larger than {} bytes", limits::MAX_POINTER_BYTES)));
     }
     let body = text.trim_end_matches('\r');
     let mut lines = body.strip_suffix('\n').unwrap_or(body).split('\n').map(|line| line.trim_end_matches('\r'));

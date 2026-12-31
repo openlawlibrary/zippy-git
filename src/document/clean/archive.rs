@@ -42,7 +42,7 @@ pub struct Item<'doc> {
     /// its data as it stands in the zip
     pub comp: &'doc [u8],
     /// its unpacked size: the header's claim until it is unpacked, then the real one
-    pub usize_: u64,
+    pub unpacked: u64,
     /// where `comp` is in the document: offset and length
     pub region: (usize, usize),
     /// the flags of its local header
@@ -70,7 +70,7 @@ impl Item<'_> {
 
 /// The bytes from `from` to `to`, or as many of them as there are.
 #[expect(clippy::indexing_slicing, reason = "Both ends are limited to the length of `buf`")]
-fn sl(buf: &[u8], from: usize, to: usize) -> &[u8] {
+fn slice(buf: &[u8], from: usize, to: usize) -> &[u8] {
     let start = from.min(buf.len());
     &buf[start..to.clamp(start, buf.len())]
 }
@@ -138,15 +138,15 @@ pub fn locate(buf: &[u8]) -> Result<(u64, u64, &[u8], u64)> {
 
 /// An entry's unpacked size, packed size and offset: those that did not fit
 /// in the record's 32 bits are taken from its zip64 extra field.
-fn zip64_values(extra: &[u8], usize_: u64, csize: u64, off: u64) -> (u64, u64, u64) {
+fn zip64_values(extra: &[u8], unpacked: u64, csize: u64, off: u64) -> (u64, u64, u64) {
     let mut pos = 0_usize;
     while pos + 4 <= extra.len() {
-        let hid = u16_at(extra, pos);
-        let hlen = to_usize(u16_at(extra, pos + 2));
-        let body = sl(extra, pos + 4, pos + 4 + hlen);
-        if hid == 1 {
+        let id = u16_at(extra, pos);
+        let len = to_usize(u16_at(extra, pos + 2));
+        let body = slice(extra, pos + 4, pos + 4 + len);
+        if id == 1 {
             let mut field = 0_usize;
-            let mut vals = [usize_, csize, off];
+            let mut vals = [unpacked, csize, off];
             for value in &mut vals {
                 if *value == U32_MAX
                     && let Some(real) = read_u64(body, field)
@@ -157,9 +157,9 @@ fn zip64_values(extra: &[u8], usize_: u64, csize: u64, off: u64) -> (u64, u64, u
             }
             return (vals[0], vals[1], vals[2]);
         }
-        pos += 4 + hlen;
+        pos += 4 + len;
     }
-    (usize_, csize, off)
+    (unpacked, csize, off)
 }
 
 /// An entry as its line in the central directory describes it.
@@ -169,7 +169,7 @@ struct DirectoryLine<'doc> {
     /// the name as bytes
     name_raw: &'doc [u8],
     /// the unpacked size
-    usize_: u64,
+    unpacked: u64,
     /// the packed size
     csize: u64,
     /// where the local header is, not counting bytes before the zip
@@ -190,8 +190,8 @@ fn directory_line(buf: &[u8], at: usize) -> Result<DirectoryLine<'_>> {
     let extra_at = name_at + to_usize(u16_at(buf, at + 28));
     let comment_at = extra_at + to_usize(u16_at(buf, at + 30));
     let next = comment_at + to_usize(u16_at(buf, at + 32));
-    let extra = sl(buf, extra_at, comment_at);
-    let (usize_, csize, lfh_off) = zip64_values(
+    let extra = slice(buf, extra_at, comment_at);
+    let (unpacked, csize, lfh_off) = zip64_values(
         extra,
         u64::from(u32_at(buf, at + 24)),
         u64::from(u32_at(buf, at + 20)),
@@ -205,9 +205,9 @@ fn directory_line(buf: &[u8], at: usize) -> Result<DirectoryLine<'_>> {
         internal_attr: u16_at(buf, at + 36),
         external_attr: u32_at(buf, at + 38),
         extra: extra.to_vec(),
-        comment: sl(buf, comment_at, next).to_vec(),
+        comment: slice(buf, comment_at, next).to_vec(),
     };
-    Ok(DirectoryLine { cd, name_raw: sl(buf, name_at, extra_at), usize_, csize, lfh_off, next })
+    Ok(DirectoryLine { cd, name_raw: slice(buf, name_at, extra_at), unpacked, csize, lfh_off, next })
 }
 
 /// The local header at `at`, where its data starts, and the packed size it gives.
@@ -227,7 +227,7 @@ fn local_header(buf: &[u8], at: u64) -> Result<(pointer::Lfh, u64, u64)> {
         method: u16_at(buf, lo + 8),
         dos_time: u16_at(buf, lo + 10),
         dos_date: u16_at(buf, lo + 12),
-        extra: sl(buf, extra_at, data_at).to_vec(),
+        extra: slice(buf, extra_at, data_at).to_vec(),
     };
     Ok((lfh, to_u64(data_at), u64::from(u32_at(buf, lo + 18))))
 }
@@ -280,7 +280,7 @@ pub fn read_entries(buf: &[u8], cd_off: u64, cd_size: u64, base: u64) -> Result<
             method,
             is_dir,
             comp: &buf[start..to_usize(data_end)],
-            usize_: line.usize_,
+            unpacked: line.unpacked,
             region: (start, to_usize(comp_len)),
             flags,
             opaque: None,
@@ -299,10 +299,10 @@ pub fn unpack(items: &mut [Item]) {
     // What is left of the document's budget of unpacked bytes: the sizes in
     // a zip's headers are the author's claim, and a few KB can unpack to GBs.
     let mut left = limits::max_unpacked();
-    for it in items.iter_mut() {
-        let unpacked = unpack_one(it, left);
-        it.opaque = None;
-        it.data = None;
+    for item in items.iter_mut() {
+        let unpacked = unpack_one(item, left);
+        item.opaque = None;
+        item.data = None;
         match unpacked {
             None => {}
             Some(Ok(mut plain)) => {
@@ -312,31 +312,31 @@ pub fn unpack(items: &mut [Item]) {
                     left = left.saturating_sub(to_u64(bytes.len()));
                 }
                 // from here on the size is the real one, not the header's
-                it.usize_ = to_u64(plain.len());
-                it.data = Some(plain);
+                item.unpacked = to_u64(plain.len());
+                item.data = Some(plain);
             }
-            Some(Err(err)) => it.opaque = Some(if err.0.is_empty() { "Error".into() } else { err.0 }),
+            Some(Err(err)) => item.opaque = Some(if err.0.is_empty() { "Error".into() } else { err.0 }),
         }
     }
 }
 
 /// An entry's plain bytes; None for a folder.
-fn unpack_one<'doc>(it: &Item<'doc>, left: u64) -> Option<Result<Cow<'doc, [u8]>>> {
-    if it.is_dir {
+fn unpack_one<'doc>(item: &Item<'doc>, left: u64) -> Option<Result<Cow<'doc, [u8]>>> {
+    if item.is_dir {
         return None;
     }
-    if it.flags & GPF_ENCRYPTED != 0 {
+    if item.flags & GPF_ENCRYPTED != 0 {
         return Some(Err(Error("it is encrypted".into())));
     }
     let over = || Error(format!("it would unpack past the limit of {} MiB per document", limits::max_unpacked() >> 20));
-    if it.method != METHOD_STORE && !it.comp.is_empty() && it.usize_ > left {
+    if item.method != METHOD_STORE && !item.comp.is_empty() && item.unpacked > left {
         return Some(Err(over()));
     }
-    let limit = to_usize(it.usize_).saturating_add(zlib::UNPACK_SLACK).min(to_usize(left));
-    Some(match it.method {
-        METHOD_STORE => Ok(Cow::Borrowed(it.comp)),
-        METHOD_DEFLATE if it.comp.is_empty() => Ok(Cow::Owned(Vec::new())),
-        METHOD_DEFLATE => match zlib::inflate_raw(it.comp, to_usize(it.usize_), limit) {
+    let limit = to_usize(item.unpacked).saturating_add(zlib::UNPACK_SLACK).min(to_usize(left));
+    Some(match item.method {
+        METHOD_STORE => Ok(Cow::Borrowed(item.comp)),
+        METHOD_DEFLATE if item.comp.is_empty() => Ok(Cow::Owned(Vec::new())),
+        METHOD_DEFLATE => match zlib::inflate_raw(item.comp, to_usize(item.unpacked), limit) {
             Ok((data, true)) => Ok(Cow::Owned(data)),
             Ok((_, false)) => Err(Error("its deflate stream is cut short".into())),
             Err(err) => Err(err),
@@ -348,13 +348,13 @@ fn unpack_one<'doc>(it: &Item<'doc>, left: u64) -> Option<Result<Cow<'doc, [u8]>
 /// Where each entry's plain bytes go in the parts tree.
 pub fn assign_paths(items: &mut [Item<'_>]) -> Vec<(String, usize)> {
     let mut folders: BTreeSet<String> = BTreeSet::new();
-    for it in items.iter() {
+    for item in items.iter() {
         // a name too deep for the tree is not stored under its name at all
-        if !ziplayout::safe_name(&it.name) {
+        if !ziplayout::safe_name(&item.name) {
             continue;
         }
-        let mut bits: Vec<&str> = text::rstrip(&it.name, "/").split('/').collect();
-        if !it.is_dir {
+        let mut bits: Vec<&str> = text::rstrip(&item.name, "/").split('/').collect();
+        if !item.is_dir {
             bits.pop();
         }
         let mut folder = String::new();
@@ -368,21 +368,21 @@ pub fn assign_paths(items: &mut [Item<'_>]) -> Vec<(String, usize)> {
     }
     let mut parts = Vec::new();
     let mut taken: BTreeSet<String> = BTreeSet::new();
-    for (n, it) in items.iter_mut().enumerate() {
-        it.part = None;
-        it.path = None;
-        if it.is_dir || it.opaque.is_some() {
+    for (n, item) in items.iter_mut().enumerate() {
+        item.part = None;
+        item.path = None;
+        if item.is_dir || item.opaque.is_some() {
             continue;
         }
-        let name = &it.name;
+        let name = &item.name;
         let path = if !ziplayout::safe_name(name) || taken.contains(name) || folders.contains(name) {
-            it.part = Some(n);
+            item.part = Some(n);
             ziplayout::part_path(n, name)
         } else {
             taken.insert(name.clone());
             name.clone()
         };
-        it.path = Some(path.clone());
+        item.path = Some(path.clone());
         parts.push((path, n));
     }
     parts

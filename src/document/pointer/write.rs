@@ -129,31 +129,31 @@ fn entry_line(entry: &Entry, row: &[String; 15], defaults: &[&str; 15]) -> Resul
             parts.push(format!("{key}={value}"));
         }
     }
-    let pol = &entry.policy;
-    if let Some(own) = &pol.profile {
+    let policy = &entry.policy;
+    if let Some(own) = &policy.profile {
         parts.push(format!("profile={own}"));
     }
-    match &pol.breaks {
+    match &policy.breaks {
         Breaks::None => {}
         Breaks::FullFlushes(offsets) => parts.push(format!("flush={}", encode_gaps(offsets))),
         Breaks::BlockEnds(offsets) => parts.push(format!("breaks={}", encode_gaps(offsets))),
     }
-    if let Some(pre) = &pol.preflate {
-        parts.push(format!("preflate={}", encode_b64(pre)));
+    if let Some(corrections) = &policy.preflate {
+        parts.push(format!("preflate={}", encode_b64(corrections)));
     }
-    if let Some(deflate) = &pol.deflate {
+    if let Some(deflate) = &policy.deflate {
         parts.push(format!("deflate={deflate}"));
     }
-    if !pol.events.is_empty() {
-        parts.push(format!("events={}", pol.events));
+    if !policy.events.is_empty() {
+        parts.push(format!("events={}", policy.events));
     }
-    if pol.residual {
+    if policy.residual {
         parts.push("residual=1".to_owned());
     }
-    if pol.opaque {
+    if policy.opaque {
         parts.push("opaque=1".to_owned());
     }
-    if let Some(part) = pol.part {
+    if let Some(part) = policy.part {
         parts.push(format!("part={part}"));
     }
     Ok(format!("ENTRY {}", parts.join(" ")))

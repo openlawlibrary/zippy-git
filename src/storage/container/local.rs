@@ -7,11 +7,11 @@ use std::path::Path;
 
 use git2::{Commit, Oid, Repository, Tree};
 
+use crate::git::MODE_TREE;
 use crate::storage::container::refs::{cas, logged, retry, signature, worktree_repos};
 use crate::storage::container::tracking::tracking_commits;
 use crate::storage::container::trees::{
-    MODE_TREE, commit_at, contains, exists, folders_of, is_oid, is_tree, key_path, leaves, sub, tree_at, tree_of,
-    with_trees,
+    commit_at, contains, exists, folders_of, is_oid, is_tree, key_path, leaves, sub, tree_at, tree_of, with_trees,
 };
 use crate::storage::container::{LOCAL, REF, STAGED};
 use crate::util::Result;
@@ -64,11 +64,11 @@ pub fn update_local(
     retry(LOCAL, || {
         let cur = commit_at(repo, LOCAL);
         let have: BTreeSet<String> = leaves(repo, tree_of(cur.as_ref())?.as_ref()).into_iter().collect();
-        let pubd = Published::held(repo);
+        let published = Published::held(repo);
         let want: BTreeSet<String> = have
             .iter()
             .chain(&sound)
-            .filter(|oid| !pubd.has(oid) && keep.is_none_or(|wanted| wanted(oid)))
+            .filter(|oid| !published.has(oid) && keep.is_none_or(|wanted| wanted(oid)))
             .cloned()
             .collect();
         if want == have && cur.is_some() {
@@ -99,9 +99,9 @@ pub fn staged_entries(repo: &Repository) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     let Some(commit) = commit_at(repo, STAGED) else { return Ok(out) };
     let tree = commit.tree()?;
-    for ab in &tree {
-        for cd in &repo.find_tree(ab.id())? {
-            for leaf in &repo.find_tree(cd.id())? {
+    for outer in &tree {
+        for inner in &repo.find_tree(outer.id())? {
+            for leaf in &repo.find_tree(inner.id())? {
                 if let Some(blob) = leaf.name().filter(|name| is_oid(name)) {
                     out.insert(blob.to_owned(), leaf.id().to_string());
                 }
@@ -118,22 +118,22 @@ type FanOut<'ids> = BTreeMap<&'ids str, BTreeMap<&'ids str, Vec<(&'ids String, &
 fn staged_tree(repo: &Repository, entries: &BTreeMap<String, String>, base: Option<&Tree>) -> Result<Oid> {
     let mut groups: FanOut = BTreeMap::new();
     for (blob, tree_id) in entries {
-        let (ab, cd) = folders_of(blob);
-        groups.entry(ab).or_default().entry(cd).or_default().push((blob, tree_id));
+        let (outer, inner) = folders_of(blob);
+        groups.entry(outer).or_default().entry(inner).or_default().push((blob, tree_id));
     }
     let mut root = repo.treebuilder(base)?;
-    for (ab, cds) in groups {
-        let ab_tree = sub(repo, base, ab);
-        let mut ab_b = repo.treebuilder(ab_tree.as_ref())?;
-        for (cd, items) in cds {
-            let cd_tree = sub(repo, ab_tree.as_ref(), cd);
-            let mut cd_b = repo.treebuilder(cd_tree.as_ref())?;
+    for (outer, inners) in groups {
+        let outer_tree = sub(repo, base, outer);
+        let mut outer_builder = repo.treebuilder(outer_tree.as_ref())?;
+        for (inner, items) in inners {
+            let inner_tree = sub(repo, outer_tree.as_ref(), inner);
+            let mut inner_builder = repo.treebuilder(inner_tree.as_ref())?;
             for (blob, tree_id) in items {
-                cd_b.insert(blob, Oid::from_str(tree_id)?, MODE_TREE)?;
+                inner_builder.insert(blob, Oid::from_str(tree_id)?, MODE_TREE)?;
             }
-            ab_b.insert(cd, cd_b.write()?, MODE_TREE)?;
+            outer_builder.insert(inner, inner_builder.write()?, MODE_TREE)?;
         }
-        root.insert(ab, ab_b.write()?, MODE_TREE)?;
+        root.insert(outer, outer_builder.write()?, MODE_TREE)?;
     }
     Ok(root.write()?)
 }
@@ -173,10 +173,10 @@ fn uncommitted_pointers(repo: &Repository) -> Result<HashSet<String>> {
     // refs/zippy/staged is shared by every worktree of the repository: what
     // another worktree has staged, or a rebase/merge/pull has put aside with
     // --autostash (a stash commit named only by a file), is uncommitted too.
-    for wt in worktree_repos(repo) {
-        found.extend(wt.index()?.iter().map(|entry| entry.id.to_string()));
+    for worktree in worktree_repos(repo) {
+        found.extend(worktree.index()?.iter().map(|entry| entry.id.to_string()));
         for file in ["rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"] {
-            if let Ok(text) = fs::read_to_string(wt.path().join(file))
+            if let Ok(text) = fs::read_to_string(worktree.path().join(file))
                 && let Ok(oid) = Oid::from_str(text.trim())
                 && let Ok(commit) = repo.find_commit(oid)
             {
@@ -184,12 +184,12 @@ fn uncommitted_pointers(repo: &Repository) -> Result<HashSet<String>> {
             }
         }
     }
-    for w in commits {
-        let Ok(base) = w.parent(0) else { continue };
+    for stash in commits {
+        let Ok(base) = stash.parent(0) else { continue };
         let base_tree = base.tree()?;
-        let mut cs = vec![w.clone()];
-        cs.extend(w.parents().skip(1));
-        for commit in cs {
+        let mut commits_of_stash = vec![stash.clone()];
+        commits_of_stash.extend(stash.parents().skip(1));
+        for commit in commits_of_stash {
             let diff = repo.diff_tree_to_tree(Some(&base_tree), Some(&commit.tree()?), None)?;
             for delta in diff.deltas() {
                 found.insert(delta.new_file().id().to_string());
@@ -206,10 +206,10 @@ pub fn tidy_staged(repo: &Repository) -> Result<usize> {
         let entries = staged_entries(repo)?;
         let local = commit_at(repo, LOCAL);
         let local_tree = tree_of(local.as_ref())?;
-        let pubd = Published::held(repo);
+        let published = Published::held(repo);
         let mut keep: BTreeMap<String, String> = entries
             .iter()
-            .filter(|(_, tree_id)| !contains(local_tree.as_ref(), tree_id) && !pubd.has(tree_id))
+            .filter(|(_, tree_id)| !contains(local_tree.as_ref(), tree_id) && !published.has(tree_id))
             .map(|(blob, tree_id)| (blob.clone(), tree_id.clone()))
             .collect();
         if !keep.is_empty() {

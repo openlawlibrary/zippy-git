@@ -297,21 +297,21 @@ fn fetch_once(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
     });
     // stderr is read while stdout is: a git-lfs that fills the stderr pipe
     // first would otherwise wait for a reader for ever. 64 KiB are kept.
-    let mut se = child.stderr.take().expect("stderr is piped");
+    let mut stderr_pipe = child.stderr.take().expect("stderr is piped");
     let errors = thread::spawn(move || {
         let mut kept = Vec::new();
-        util::best_effort((&mut se).take(64 << 10).read_to_end(&mut kept));
-        util::best_effort(io::copy(&mut se, &mut io::sink()));
+        util::best_effort((&mut stderr_pipe).take(64 << 10).read_to_end(&mut kept));
+        util::best_effort(io::copy(&mut stderr_pipe, &mut io::sink()));
         kept
     });
     // no more than the pointer's size is taken from git-lfs: the size is
     // what the caller budgeted
     let mut stdout = Vec::new();
     {
-        let mut so = child.stdout.take().expect("stdout is piped");
-        util::best_effort((&mut so).take(size.saturating_add(1)).read_to_end(&mut stdout));
+        let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
+        util::best_effort((&mut stdout_pipe).take(size.saturating_add(1)).read_to_end(&mut stdout));
         // a longer answer is drained, so git-lfs is not left blocked on the pipe
-        util::best_effort(io::copy(&mut so, &mut io::sink()));
+        util::best_effort(io::copy(&mut stdout_pipe, &mut io::sink()));
     }
     let mut out = child.wait_with_output()?;
     out.stdout = stdout;

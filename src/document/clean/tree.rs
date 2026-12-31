@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use git2::{Oid, Repository};
 
 use crate::document::ziplayout;
+use crate::git::{MODE_FILE, MODE_TREE};
 use crate::limits;
 use crate::storage::lfs;
 use crate::util::{Error, Result};
@@ -43,11 +44,11 @@ fn write_node(repo: &Repository, folder: &BTreeMap<String, Node>) -> Result<Oid>
         match node {
             Node::Dir(children) => {
                 let oid = write_node(repo, children)?;
-                builder.insert(name, oid, 0o040_000)?;
+                builder.insert(name, oid, MODE_TREE)?;
             }
             Node::File(bytes) => {
                 let oid = repo.blob(bytes)?;
-                builder.insert(name, oid, 0o100_644)?;
+                builder.insert(name, oid, MODE_FILE)?;
             }
         }
     }
@@ -115,7 +116,7 @@ pub fn split_matches_at(
         *left -= 1;
         let name = entry.name().ok_or_else(|| Error("tree entry name is not UTF-8".into()))?;
         let path = format!("{prefix}{name}");
-        if entry.filemode() == 0o040_000 {
+        if entry.filemode() == MODE_TREE {
             if depth >= limits::MAX_NAME_DEPTH + 4 {
                 return Ok(false);
             }

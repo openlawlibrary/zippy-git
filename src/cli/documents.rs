@@ -24,9 +24,9 @@ pub fn checkout(paths: &[String]) -> Result<i32> {
     let found = track::pointer_files(&repo, paths, cwd.as_deref())?;
     if found.is_empty() {
         if !paths.is_empty() {
-            let mut ls = vec!["ls-files", "--"];
-            ls.extend(paths.iter().map(String::as_str));
-            if git::run(&ls, None).1.trim().is_empty() {
+            let mut args = vec!["ls-files", "--"];
+            args.extend(paths.iter().map(String::as_str));
+            if git::run(&args, None).1.trim().is_empty() {
                 return Err(Error("no tracked file matches the path(s) given".into()));
             }
         }
@@ -48,13 +48,13 @@ pub fn convert(paths: &[String]) -> Result<i32> {
     // Only files with filter=zippy: --renormalize on anything else would
     // also re-apply line-ending rules to files this command has no business with.
     let cwd = env::current_dir().unwrap_or_else(|_| repo.clone());
-    let mut ls = vec!["ls-files", "-z", "--full-name", "--"];
+    let mut args = vec!["ls-files", "-z", "--full-name", "--"];
     if paths.is_empty() {
-        ls.push(":/");
+        args.push(":/");
     } else {
-        ls.extend(paths.iter().map(String::as_str));
+        args.extend(paths.iter().map(String::as_str));
     }
-    let tracked = track::with_zippy_filter(&repo, &git::output(&ls, &cwd, None)?)?;
+    let tracked = track::with_zippy_filter(&repo, &git::output(&args, &cwd, None)?)?;
     let before = staged_documents(&repo);
     for chunk in tracked.chunks(100) {
         let mut command = Command::new("git");

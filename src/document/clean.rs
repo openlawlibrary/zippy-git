@@ -19,6 +19,7 @@ use git2::{ObjectType, Oid, Repository};
 use crate::document::clean::plan::{Plan, PointerPlan, plan_document, pointer_entries};
 use crate::document::clean::tree::{split_matches, write_tree};
 use crate::document::{pointer, smudge, verified, ziplayout};
+use crate::limits;
 use crate::storage::{container, lfs};
 use crate::text;
 use crate::util::{self, Error, Result, sha256_hex};
@@ -70,10 +71,10 @@ fn store_unpacked(
     }
     let mut opaque = 0;
     let mut reasons: BTreeSet<String> = BTreeSet::new();
-    for (i, it) in items.iter().enumerate() {
-        if let Some(why) = &it.opaque {
-            files.push((ziplayout::opaque_path(i), Cow::Borrowed(it.comp)));
-            reasons.insert(format!("{}: {why}", it.name));
+    for (i, item) in items.iter().enumerate() {
+        if let Some(why) = &item.opaque {
+            files.push((ziplayout::opaque_path(i), Cow::Borrowed(item.comp)));
+            reasons.insert(format!("{}: {why}", item.name));
             opaque += 1;
         }
     }
@@ -144,7 +145,7 @@ pub fn kept_pointer(repo: &Repository, path: &str, doc_hash: &str, exts: &BTreeS
         let Some(entry) = index.get_path(Path::new(path), 0) else { return Ok(None) };
         let odb = repo.odb()?;
         let (size, kind) = odb.read_header(entry.id)?;
-        if kind != ObjectType::Blob || size > crate::MAX_POINTER_BYTES {
+        if kind != ObjectType::Blob || size > limits::MAX_POINTER_BYTES {
             return Ok(None);
         }
         let blob = repo.find_blob(entry.id)?;
@@ -170,7 +171,7 @@ pub fn kept_pointer(repo: &Repository, path: &str, doc_hash: &str, exts: &BTreeS
             // guarded: a pointer whose rebuild panics is one that does not rebuild
             let rebuilt = util::guard(|| {
                 util::debug_fail("panic-kept")?;
-                smudge::recreate_docx(repo, &ptr, path)
+                smudge::rebuild(repo, &ptr, path)
             });
             if rebuilt.is_err() {
                 warning!(
@@ -224,7 +225,7 @@ fn is_plain_in_index(repo: &Repository, rel_path: &str, data: &[u8]) -> bool {
 /// cannot be checked out leaves this function.
 fn checked(
     repo: &Repository,
-    docx: &[u8],
+    document: &[u8],
     doc_hash: &str,
     lfs_exts: &BTreeSet<String>,
     display: &str,
@@ -233,27 +234,28 @@ fn checked(
 ) -> Result<(Oid, String)> {
     let result = pointer::parse(&text).and_then(|ptr| {
         util::debug_fail("rebuild")?;
-        smudge::recreate_docx(repo, &ptr, display)?;
+        smudge::rebuild(repo, &ptr, display)?;
         verified::add_text(repo, text.as_bytes());
         Ok(())
     });
     let Err(err) = result else { return Ok((tree, text)) };
-    store_whole(repo, docx, doc_hash, lfs_exts, display, &format!("its rebuild check failed ({err})"))
+    store_whole(repo, document, doc_hash, lfs_exts, display, &format!("its rebuild check failed ({err})"))
 }
 
 /// The document as one blob (PROFILE original), read back before it is
 /// trusted. The last resort: costs what plain git would, loses nothing.
 fn store_whole(
     repo: &Repository,
-    docx: &[u8],
+    document: &[u8],
     doc_hash: &str,
     lfs_exts: &BTreeSet<String>,
     display: &str,
     why: &str,
 ) -> Result<(Oid, String)> {
-    let tree = write_tree(repo, vec![(ziplayout::ORIGINAL.to_owned(), Cow::Borrowed(docx))], &[], lfs_exts).map_err(
-        |err| Error(format!("{display} could not be stored ({err}); it was to be stored whole, because {why}")),
-    )?;
+    let tree = write_tree(repo, vec![(ziplayout::ORIGINAL.to_owned(), Cow::Borrowed(document))], &[], lfs_exts)
+        .map_err(|err| {
+            Error(format!("{display} could not be stored ({err}); it was to be stored whole, because {why}"))
+        })?;
     crate::error!("{display}: stored whole: {why}");
     eprintln!(
         "[zippy] {}: stored whole, because {}. Please report this document's producer.",
@@ -262,7 +264,7 @@ fn store_whole(
     );
     let text = pointer::write(&tree.to_string(), doc_hash, pointer::ORIGINAL_PROFILE, &[], None, b"", false)?;
     let ptr = pointer::parse(&text)?;
-    smudge::recreate_docx(repo, &ptr, display)
+    smudge::rebuild(repo, &ptr, display)
         .map_err(|err| Error(format!("the stored copy of {display} does not read back: {err}")))?;
     verified::add_text(repo, text.as_bytes());
     Ok((tree, text))
@@ -285,16 +287,16 @@ impl From<Error> for CleanError {
 /// (pointer blob oid, parts tree oid) written by this process, not recorded yet.
 pub static NEW_TREES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
-/// The pointer for `docx`, the content of `path` that git handed the filter.
-pub fn clean_bytes(repo: &Repository, path: &str, docx: &[u8]) -> result::Result<Vec<u8>, CleanError> {
+/// The pointer for `document`, the content of `path` that git handed the filter.
+pub fn clean_bytes(repo: &Repository, path: &str, document: &[u8]) -> result::Result<Vec<u8>, CleanError> {
     // Windows callers may pass backslashes; elsewhere a backslash is an
     // ordinary character of the name and must stay one for the index lookup.
     let rel_path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_owned() };
-    info!("Cleaning {rel_path}: {} bytes", docx.len());
-    if pointer::is_pointer(docx) {
-        if is_index_pointer(repo, &rel_path, docx) {
+    info!("Cleaning {rel_path}: {} bytes", document.len());
+    if pointer::is_pointer(document) {
+        if is_index_pointer(repo, &rel_path, document) {
             info!("{rel_path}: holds the index's pointer text, kept as it is");
-            return Ok(docx.to_vec());
+            return Ok(document.to_vec());
         }
         crate::error!("{path}: worktree file is a pointer, not a document");
         return Err(CleanError::Refused(format!(
@@ -305,15 +307,15 @@ pub fn clean_bytes(repo: &Repository, path: &str, docx: &[u8]) -> result::Result
             quoted = text::command_word(path)
         )));
     }
-    if is_plain_in_index(repo, &rel_path, docx) {
+    if is_plain_in_index(repo, &rel_path, document) {
         info!("{rel_path}: committed as the document itself and unchanged; left as it is (git zippy convert)");
-        return Ok(docx.to_vec());
+        return Ok(document.to_vec());
     }
     let lfs_exts = lfs::extensions_for(repo, &rel_path);
     if !lfs_exts.is_empty() {
         info!("Parts with extensions {:?} go to LFS", lfs_exts.iter().collect::<Vec<_>>());
     }
-    let hash = sha256_hex(docx);
+    let hash = sha256_hex(document);
     if let Some(kept) = kept_pointer(repo, &rel_path, &hash, &lfs_exts) {
         info!("{rel_path}: unchanged (HASH {hash}), kept the pointer in the index");
         return Ok(kept);
@@ -322,27 +324,27 @@ pub fn clean_bytes(repo: &Repository, path: &str, docx: &[u8]) -> result::Result
     // foresaw, a bug), it is still stored: whole, and said so.
     let described = util::guard(|| {
         util::debug_fail("panic-clean")?;
-        let (tree, text) = store_document(repo, docx, &hash, &lfs_exts, path)?;
+        let (tree, text) = store_document(repo, document, &hash, &lfs_exts, path)?;
         // A pointer this large is not read back as one (the hooks would skip
         // it and its parts would never be published): entries with huge
         // extra fields or comments. The document is stored whole instead.
-        if text.len() > crate::MAX_POINTER_BYTES {
+        if text.len() > limits::MAX_POINTER_BYTES {
             return store_whole(
                 repo,
-                docx,
+                document,
                 &hash,
                 &lfs_exts,
                 path,
-                &format!("its pointer would be larger than {} bytes", crate::MAX_POINTER_BYTES),
+                &format!("its pointer would be larger than {} bytes", limits::MAX_POINTER_BYTES),
             );
         }
-        checked(repo, docx, &hash, &lfs_exts, path, tree, text)
+        checked(repo, document, &hash, &lfs_exts, path, tree, text)
     });
     let (tree, text) = match described {
         Ok(value) => value,
         Err(err) => store_whole(
             repo,
-            docx,
+            document,
             &hash,
             &lfs_exts,
             path,

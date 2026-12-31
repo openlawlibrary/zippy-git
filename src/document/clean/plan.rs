@@ -32,7 +32,7 @@ pub fn writer_part<'doc>(entry: &Entry, comp: &'doc [u8], data: Option<&[u8]>) -
 /// None when they are the same.
 #[expect(clippy::indexing_slicing, reason = "The writer asks for the entries it was given, one per item")]
 fn layout(buf: &[u8], items: &[Item], comment: &[u8]) -> Result<Option<Vec<u8>>> {
-    let entries: Vec<Entry> = items.iter().map(|it| it.entry.clone()).collect();
+    let entries: Vec<Entry> = items.iter().map(|item| item.entry.clone()).collect();
     let mut regions = Vec::new();
     let rebuilt = ziplayout::write_archive(
         &entries,
@@ -43,7 +43,7 @@ fn layout(buf: &[u8], items: &[Item], comment: &[u8]) -> Result<Option<Vec<u8>>>
     if rebuilt == buf {
         return Ok(None);
     }
-    let orig: Vec<(usize, usize)> = items.iter().map(|it| it.region).collect();
+    let orig: Vec<(usize, usize)> = items.iter().map(|item| item.region).collect();
     let patch = ziplayout::make_layout(buf, &orig, &rebuilt, &regions)?;
     if ziplayout::apply_layout(&rebuilt, &regions, &patch)? != buf {
         return Err(Error("the layout patch does not rebuild it".into()));
@@ -116,16 +116,16 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
     let parts = assign_paths(&mut items);
     let dirs: Vec<String> = items
         .iter()
-        .filter(|it| it.is_dir && ziplayout::safe_name(&it.name))
-        .map(|it| text::rstrip(&it.name, "/").to_owned())
+        .filter(|item| item.is_dir && ziplayout::safe_name(&item.name))
+        .map(|item| text::rstrip(&item.name, "/").to_owned())
         .collect();
-    let lay = layout(buf, &items, comment)?;
+    let layout_patch = layout(buf, &items, comment)?;
 
     let (profile_name, assign) = choose_profile(&items)?;
     let mut unexplained: Vec<(usize, String)> = Vec::new();
     let mut rest: BTreeSet<usize> = BTreeSet::new();
-    for (i, it) in items.iter().enumerate().filter(|(_, it)| it.deflated()) {
-        if it.comp.is_empty() {
+    for (i, item) in items.iter().enumerate().filter(|(_, item)| item.deflated()) {
+        if item.comp.is_empty() {
             unexplained.push((i, "it has no deflate data".to_owned()));
             continue;
         }
@@ -166,7 +166,7 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
         corrections,
         models,
         residual,
-        layout: lay,
+        layout: layout_patch,
         comment: comment.to_vec(),
         parts,
         dirs,
@@ -176,7 +176,7 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
 /// The entries as the pointer describes them: each with the tier that rebuilds it.
 pub fn pointer_entries(plan: &PointerPlan) -> Vec<Entry> {
     let mut out = Vec::with_capacity(plan.items.len());
-    for (i, it) in plan.items.iter().enumerate() {
+    for (i, item) in plan.items.iter().enumerate() {
         let (name, breaks) = match plan.assign.get(&i) {
             Some((profile, breaks)) => (Some(*profile), breaks.clone()),
             None => (None, Breaks::None),
@@ -186,7 +186,7 @@ pub fn pointer_entries(plan: &PointerPlan) -> Vec<Entry> {
             Breaks::FullFlushes(at) => ("full", format!("{at:?}")),
             Breaks::BlockEnds(at) => ("block", format!("{at:?}")),
         };
-        let mut entry = it.entry.clone();
+        let mut entry = item.entry.clone();
         // an entry with a residual has the model the residual starts from
         let model = plan.residual.get(&i).map(|residual| &residual.0).or_else(|| plan.models.get(&i));
         entry.policy = Policy {
@@ -198,16 +198,16 @@ pub fn pointer_entries(plan: &PointerPlan) -> Vec<Entry> {
             deflate: model.map(Model::params_text),
             events: model.map(Model::events_text).unwrap_or_default(),
             residual: plan.residual.contains_key(&i),
-            part: it.part,
-            opaque: it.opaque.is_some(),
+            part: item.part,
+            opaque: item.opaque.is_some(),
         };
         debug!(
             "entry {}: method={} dir={} comp={} uncomp={} profile={} breaks={kind}:{offsets}",
-            text::quoted(&it.name),
-            it.method,
-            if it.is_dir { "True" } else { "False" },
-            it.comp.len(),
-            it.usize_,
+            text::quoted(&item.name),
+            item.method,
+            item.is_dir,
+            item.comp.len(),
+            item.unpacked,
             name.unwrap_or("-")
         );
         out.push(entry);

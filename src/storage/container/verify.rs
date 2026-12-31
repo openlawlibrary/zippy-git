@@ -42,7 +42,7 @@ unpacked now: git zippy convert [PATH...], then commit.";
 pub fn verify(repo: &Repository, rev: &str) -> Result<i32> {
     let commit = repo.revparse_single(rev)?.peel_to_commit()?;
     let tree = commit.tree()?;
-    let pubd = Published::load(repo)?;
+    let published = Published::load(repo)?;
     let local = commit_at(repo, LOCAL);
     let local_tree = tree_of(local.as_ref())?;
     let staged: HashSet<String> = staged_entries(repo)?.into_values().collect();
@@ -103,12 +103,12 @@ pub fn verify(repo: &Repository, rev: &str) -> Result<i32> {
         } else if !is_tree(repo, &tree_id) {
             util::best_effort(writeln!(out, "NOT A TREE  {path}  {tree_id}"));
             bad += 1;
-        } else if (pushed && lacking.is_empty()) || (!pushed && pubd.has(&tree_id)) {
+        } else if (pushed && lacking.is_empty()) || (!pushed && published.has(&tree_id)) {
             ok += 1;
         } else if !pushed && kept_here(&tree_id) {
             unpublished += 1;
             ok += 1;
-        } else if pubd.has(&tree_id) || kept_here(&tree_id) {
+        } else if published.has(&tree_id) || kept_here(&tree_id) {
             util::best_effort(writeln!(
                 out,
                 "NOT PUBLISHED  {path}  {tree_id}  (not in the container of: {})",

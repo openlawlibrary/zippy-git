@@ -3,6 +3,8 @@
 use crate::num::to_u64;
 use crate::util;
 
+/// A pointer is a few KB; never read a large blob to find out.
+pub const MAX_POINTER_BYTES: usize = 1 << 20;
 /// Folder levels of a part's path in the parts tree. Real documents use a
 /// handful; a deeper name is stored under `.zippy/part/<n>` instead.
 pub const MAX_NAME_DEPTH: usize = 32;

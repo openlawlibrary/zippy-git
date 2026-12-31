@@ -87,10 +87,10 @@ pub fn fetch_target(repo: &Repository, source: &str, track: &str) -> Result<bool
 /// already has every tree.
 pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usize> {
     let (source, track) = push_target(remote);
-    let gd = repo.path().to_path_buf();
+    let git_dir = repo.path().to_path_buf();
     let mut wanted: BTreeSet<String> = needed.iter().cloned().collect();
     for attempt in 1..=PUSH_ATTEMPTS {
-        let fresh = Repository::open(&gd)?;
+        let fresh = Repository::open(&git_dir)?;
         let theirs = commit_at(&fresh, &track);
         // The lease is on what the remote ref holds, which need not be a
         // commit: a tag of the container is built on, a tree or blob put
@@ -161,7 +161,7 @@ pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usi
                 why.0
             ))
         })?;
-        let after_fetch = Repository::open(&gd)?;
+        let after_fetch = Repository::open(&git_dir)?;
         // A container that was replaced or removed may have lost parts of
         // commits the remote still has: they go back with this push.
         wanted.extend(lacking_on_remote(&after_fetch, remote, &track)?);

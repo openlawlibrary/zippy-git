@@ -148,7 +148,7 @@ fn adding_another_extension() {
     let scenario = Scenario::new();
     let p = scenario.clone("publisher");
     p.track_as(&["*.docx"], Lfs::Images);
-    p.add_documents(&[("a.docx", "text"), ("notes.odt", "with_image")]);
+    p.add_documents(&[("a.docx", "text"), ("my notes.odt", "with_image")]);
     p.commit("add");
     assert_eq!(p.documents("HEAD"), ["a.docx"]);
     p.push();
@@ -156,17 +156,17 @@ fn adding_another_extension() {
     assert!(said.contains("1 file(s) matching \"*.odt\" are already committed"), "{said}");
     assert!(said.contains("git zippy convert \"*.odt\""), "{said}");
     p.run(&["add", "--renormalize", "."]);
-    assert!(!is_pointer(&p.index_blob("notes.odt")), "an unchanged plain document was converted");
+    assert!(!is_pointer(&p.index_blob("my notes.odt")), "an unchanged plain document was converted");
     p.run(&["zippy", "convert", "*.odt"]);
     p.run(&["add", ".gitattributes"]);
     p.commit("track odt");
-    assert_eq!(p.documents("HEAD"), ["a.docx", "notes.odt"]);
+    assert_eq!(p.documents("HEAD"), ["a.docx", "my notes.odt"]);
     p.add_document("new.odt", "small");
     p.commit("add another odt");
     p.push();
     let fresh = checks::fresh_clone(&scenario);
-    assert_eq!(fresh.documents("HEAD"), ["a.docx", "new.odt", "notes.odt"]);
-    assert!(fresh.read("notes.odt") == p.read("notes.odt"));
+    assert_eq!(fresh.documents("HEAD"), ["a.docx", "my notes.odt", "new.odt"]);
+    assert!(fresh.read("my notes.odt") == p.read("my notes.odt"));
 }
 
 /// With --lfs the images are in the LFS store and not in git; without it they

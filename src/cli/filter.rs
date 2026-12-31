@@ -50,8 +50,8 @@ pub fn clean(file: Option<&str>) -> i32 {
     match clean::clean_bytes(&repo, path, &data) {
         Ok(out) => {
             filter_process::after_clean(&repo);
-            let mut so = io::stdout().lock();
-            if so.write_all(&out).and_then(|()| so.flush()).is_err() {
+            let mut stdout = io::stdout().lock();
+            if stdout.write_all(&out).and_then(|()| stdout.flush()).is_err() {
                 return 1;
             }
             0
@@ -61,7 +61,7 @@ pub fn clean(file: Option<&str>) -> i32 {
             1
         }
         Err(clean::CleanError::Failed(err)) => {
-            crate::error!("Unhandled exception: {err}");
+            crate::error!("{path}: could not be cleaned: {err}");
             eprintln!("git-zippy clean: failed to clean {}: {err}", text::one_line(path));
             1
         }
@@ -85,7 +85,7 @@ pub fn smudge(file: Option<&str>) -> i32 {
         match result {
             Ok(bytes) => bytes,
             Err(err) => {
-                crate::error!("Unhandled exception: {err}");
+                crate::error!("{path}: could not be rebuilt: {err}");
                 eprint!("{}", smudge::failure_report(&[(path.to_owned(), err.0)]));
                 data
             }
@@ -93,7 +93,7 @@ pub fn smudge(file: Option<&str>) -> i32 {
     } else {
         data
     };
-    let mut so = io::stdout().lock();
-    util::best_effort(so.write_all(&out).and_then(|()| so.flush()));
+    let mut stdout = io::stdout().lock();
+    util::best_effort(stdout.write_all(&out).and_then(|()| stdout.flush()));
     0
 }

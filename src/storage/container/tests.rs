@@ -5,8 +5,9 @@ use super::publish::safe_remote;
 use super::refs::signature;
 use super::sha1::sha1_hex;
 use super::tracking::{hold, tracking_ref};
-use super::trees::{MODE_TREE, merged, with_trees};
+use super::trees::{merged, with_trees};
 use super::*;
+use crate::git::MODE_TREE;
 use git2::{Oid, Repository};
 
 #[test]

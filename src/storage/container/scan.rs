@@ -7,6 +7,8 @@ use git2::{Commit, ObjectType, Oid, Repository, Tree};
 
 use crate::compression::profiles;
 use crate::document::pointer::{self, tree_of_pointer};
+use crate::git::{MODE_FILE, MODE_LINK, MODE_PROGRAM};
+use crate::limits;
 use crate::storage::container::trees::is_oid;
 use crate::text;
 use crate::util::{Error, Result};
@@ -26,11 +28,11 @@ pub enum BlobKind {
 pub fn blob_kind<F: FnOnce() -> bool>(repo: &Repository, id: Oid, maybe_big: F) -> BlobKind {
     let Ok(odb) = repo.odb() else { return BlobKind::Other };
     let Ok((size, ObjectType::Blob)) = odb.read_header(id) else { return BlobKind::Other };
-    if size > crate::MAX_POINTER_BYTES {
+    if size > limits::MAX_POINTER_BYTES {
         // Too large to be a pointer this extension reads. Only a file zippy
         // filters is opened to see whether it was meant as one.
         return if maybe_big() && repo.find_blob(id).is_ok_and(|blob| pointer::is_pointer(blob.content())) {
-            BlobKind::Unreadable(format!("larger than {} bytes", crate::MAX_POINTER_BYTES))
+            BlobKind::Unreadable(format!("larger than {} bytes", limits::MAX_POINTER_BYTES))
         } else {
             BlobKind::Other
         };
@@ -121,15 +123,19 @@ fn changed_blobs(
             )));
         }
         let was = old.and_then(|tree| tree.get_name_bytes(entry.name_bytes()));
-        if was.as_ref().is_some_and(|w| w.id() == entry.id() && w.filemode() == entry.filemode()) {
+        if was
+            .as_ref()
+            .is_some_and(|before_entry| before_entry.id() == entry.id() && before_entry.filemode() == entry.filemode())
+        {
             continue;
         }
         let path = format!("{prefix}{}", String::from_utf8_lossy(entry.name_bytes()));
         *left = left.saturating_sub(1 + path.len() / 64);
         match entry.kind() {
             Some(ObjectType::Tree) => {
-                let before =
-                    was.filter(|w| w.kind() == Some(ObjectType::Tree)).and_then(|w| repo.find_tree(w.id()).ok());
+                let before = was
+                    .filter(|before_entry| before_entry.kind() == Some(ObjectType::Tree))
+                    .and_then(|before_entry| repo.find_tree(before_entry.id()).ok());
                 if !seen.insert((before.as_ref().map_or_else(Oid::zero, git2::Tree::id), entry.id())) {
                     continue;
                 }
@@ -144,7 +150,9 @@ fn changed_blobs(
                     seen,
                 )?;
             }
-            Some(ObjectType::Blob) if matches!(entry.filemode(), 0o100_644 | 0o100_755) => out.push((path, entry.id())),
+            Some(ObjectType::Blob) if matches!(entry.filemode(), MODE_FILE | MODE_PROGRAM) => {
+                out.push((path, entry.id()));
+            }
             _ => {}
         }
     }
@@ -208,7 +216,7 @@ fn pointers_in(
                     nothing.insert(entry.id());
                 }
             }
-            Some(ObjectType::Blob) if entry.filemode() != 0o120_000 => match blob_kind(repo, entry.id(), || false) {
+            Some(ObjectType::Blob) if entry.filemode() != MODE_LINK => match blob_kind(repo, entry.id(), || false) {
                 BlobKind::Pointer(tree_id) => match profile_problem(repo, entry.id()) {
                     Some(why) => out.unreadable.push((path, why)),
                     None => out.pointers.push((path, tree_id)),
@@ -220,7 +228,7 @@ fn pointers_in(
                         let big_pointer =
                             repo.find_blob(entry.id()).is_ok_and(|blob| pointer::is_pointer(blob.content()));
                         if big_pointer {
-                            out.unreadable.push((path, format!("larger than {} bytes", crate::MAX_POINTER_BYTES)));
+                            out.unreadable.push((path, format!("larger than {} bytes", limits::MAX_POINTER_BYTES)));
                         } else {
                             out.plain.push(path);
                         }

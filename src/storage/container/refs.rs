@@ -40,8 +40,8 @@ pub fn signature(repo: &Repository) -> Result<Signature<'static>> {
 
 /// Move `refname` from `old` to `new` only if it still is `old`.
 pub fn cas(repo: &Repository, refname: &str, new: Option<&str>, old: Option<&str>) -> bool {
-    let gd = repo.path().to_string_lossy().into_owned();
-    let mut args = vec!["--git-dir", &gd, "update-ref", "-m", "git-zippy"];
+    let git_dir = repo.path().to_string_lossy().into_owned();
+    let mut args = vec!["--git-dir", &git_dir, "update-ref", "-m", "git-zippy"];
     let old_s = old.unwrap_or(ZERO_OID).to_owned();
     match new {
         None => args.extend(["-d", refname, old.unwrap_or("")]),
@@ -75,7 +75,7 @@ pub fn logged(repo: &Repository, at: &Repository, name: &str) -> Vec<Oid> {
 pub fn worktree_repos(repo: &Repository) -> Vec<Repository> {
     let mut out: Vec<Repository> = Repository::open(repo.commondir()).into_iter().collect();
     for name in repo.worktrees().iter().flat_map(|names| names.iter()).flatten() {
-        out.extend(repo.find_worktree(name).and_then(|wt| Repository::open_from_worktree(&wt)));
+        out.extend(repo.find_worktree(name).and_then(|worktree| Repository::open_from_worktree(&worktree)));
     }
     if !out.iter().any(|known| known.path() == repo.path()) {
         out.extend(Repository::open(repo.path()));

@@ -6,23 +6,21 @@ use std::path::Path;
 
 use git2::{Commit, ObjectType, Oid, Repository, Tree};
 
+use crate::git::MODE_TREE;
 use crate::util::Result;
-
-/// The mode git gives a folder in its parent tree.
-pub const MODE_TREE: i32 = 0o040_000;
 
 /// The names of the two folder levels an id is kept under: its first two
 /// pairs of hex digits.
 pub fn folders_of(oid: &str) -> (&str, &str) {
-    let (ab, rest) = oid.split_at(2);
-    let (cd, _) = rest.split_at(2);
-    (ab, cd)
+    let (outer, rest) = oid.split_at(2);
+    let (inner, _) = rest.split_at(2);
+    (outer, inner)
 }
 
 /// The place of an id in a container.
 pub fn key_path(oid: &str) -> String {
-    let (ab, cd) = folders_of(oid);
-    format!("{ab}/{cd}/{oid}")
+    let (outer, inner) = folders_of(oid);
+    format!("{outer}/{inner}/{oid}")
 }
 
 /// The commit a ref points at, directly or through a tag.
@@ -60,26 +58,26 @@ pub fn with_trees(repo: &Repository, base: Option<&Tree>, oids: &[String]) -> Re
     let set: BTreeSet<&String> = oids.iter().filter(|oid| is_oid(oid)).collect();
     for oid in set {
         if !contains(base, oid) {
-            let (ab, cd) = folders_of(oid);
-            groups.entry(ab.to_owned()).or_default().entry(cd.to_owned()).or_default().push(oid.clone());
+            let (outer, inner) = folders_of(oid);
+            groups.entry(outer.to_owned()).or_default().entry(inner.to_owned()).or_default().push(oid.clone());
         }
     }
     if groups.is_empty() {
         return Ok(None);
     }
     let mut root = repo.treebuilder(base)?;
-    for (ab, cds) in groups {
-        let ab_tree = sub(repo, base, &ab);
-        let mut ab_b = repo.treebuilder(ab_tree.as_ref())?;
-        for (cd, leaves) in cds {
-            let cd_tree = sub(repo, ab_tree.as_ref(), &cd);
-            let mut cd_b = repo.treebuilder(cd_tree.as_ref())?;
+    for (outer, inners) in groups {
+        let outer_tree = sub(repo, base, &outer);
+        let mut outer_builder = repo.treebuilder(outer_tree.as_ref())?;
+        for (inner, leaves) in inners {
+            let inner_tree = sub(repo, outer_tree.as_ref(), &inner);
+            let mut inner_builder = repo.treebuilder(inner_tree.as_ref())?;
             for oid in leaves {
-                cd_b.insert(&oid, Oid::from_str(&oid)?, MODE_TREE)?;
+                inner_builder.insert(&oid, Oid::from_str(&oid)?, MODE_TREE)?;
             }
-            ab_b.insert(&cd, cd_b.write()?, MODE_TREE)?;
+            outer_builder.insert(&inner, inner_builder.write()?, MODE_TREE)?;
         }
-        root.insert(&ab, ab_b.write()?, MODE_TREE)?;
+        root.insert(&outer, outer_builder.write()?, MODE_TREE)?;
     }
     Ok(Some(root.write()?))
 }
@@ -98,47 +96,47 @@ fn hex2(text: &str) -> bool {
 struct Leaves(HashMap<Oid, HashMap<String, Vec<String>>>);
 
 impl Leaves {
-    /// The sound leaves of the folder `cd`, as it is listed at `ab`/`cdn`.
-    fn at(&mut self, repo: &Repository, cd: Oid, ab: &str, cdn: &str) -> &[String] {
-        let by_place = self.0.entry(cd).or_insert_with(|| {
+    /// The sound leaves of the folder `inner`, as it is listed at `outer`/`inner_name`.
+    fn at(&mut self, repo: &Repository, inner: Oid, outer: &str, inner_name: &str) -> &[String] {
+        let by_place = self.0.entry(inner).or_insert_with(|| {
             let mut places: HashMap<String, Vec<String>> = HashMap::new();
-            let folder = repo.find_tree(cd).ok();
+            let folder = repo.find_tree(inner).ok();
             for leaf in folder.iter().flat_map(|tree| tree.iter()) {
                 if let Some(n) = leaf.name().filter(|n| sound_leaf(n, &leaf)) {
-                    let (ab_cd, _) = n.split_at(4);
-                    places.entry(ab_cd.to_owned()).or_default().push(n.to_owned());
+                    let (place, _) = n.split_at(4);
+                    places.entry(place.to_owned()).or_default().push(n.to_owned());
                 }
             }
             places
         });
-        by_place.get(&format!("{ab}{cdn}")).map_or(&[], Vec::as_slice)
+        by_place.get(&format!("{outer}{inner_name}")).map_or(&[], Vec::as_slice)
     }
 }
 
-/// `a` plus every sound entry of `b` that it lacks; None when there is none.
+/// `mine` plus every sound entry of `theirs` that it lacks; None when there is none.
 pub fn merged(repo: &Repository, mine: Option<&Tree>, theirs: &Tree) -> Result<Option<Oid>> {
     if mine.is_some_and(|tree| tree.id() == theirs.id()) {
         return Ok(None);
     }
     let mut add: Vec<String> = Vec::new();
     let mut read = Leaves::default();
-    for ab in theirs {
-        let Some(abn) = ab.name().filter(|n| hex2(n)) else { continue };
-        let mine_ab = mine.and_then(|tree| tree.get_name(abn));
-        if ab.filemode() != MODE_TREE || mine_ab.as_ref().is_some_and(|entry| entry.id() == ab.id()) {
+    for outer in theirs {
+        let Some(outer_name) = outer.name().filter(|n| hex2(n)) else { continue };
+        let my_outer = mine.and_then(|tree| tree.get_name(outer_name));
+        if outer.filemode() != MODE_TREE || my_outer.as_ref().is_some_and(|entry| entry.id() == outer.id()) {
             continue;
         }
-        let Ok(ab_t) = repo.find_tree(ab.id()) else { continue };
-        let mine_ab_t = mine_ab.and_then(|entry| repo.find_tree(entry.id()).ok());
-        for cd in &ab_t {
-            let Some(cdn) = cd.name().filter(|n| hex2(n)) else { continue };
-            let mine_cd = mine_ab_t.as_ref().and_then(|tree| tree.get_name(cdn));
-            if cd.filemode() != MODE_TREE || mine_cd.as_ref().is_some_and(|entry| entry.id() == cd.id()) {
+        let Ok(outer_tree) = repo.find_tree(outer.id()) else { continue };
+        let my_outer_tree = my_outer.and_then(|entry| repo.find_tree(entry.id()).ok());
+        for inner in &outer_tree {
+            let Some(inner_name) = inner.name().filter(|n| hex2(n)) else { continue };
+            let my_inner = my_outer_tree.as_ref().and_then(|tree| tree.get_name(inner_name));
+            if inner.filemode() != MODE_TREE || my_inner.as_ref().is_some_and(|entry| entry.id() == inner.id()) {
                 continue;
             }
-            let mine_cd_t = mine_cd.and_then(|entry| repo.find_tree(entry.id()).ok());
-            for n in read.at(repo, cd.id(), abn, cdn) {
-                if contains(mine_cd_t.as_ref().and(mine), n) || !is_tree(repo, n) {
+            let my_inner_tree = my_inner.and_then(|entry| repo.find_tree(entry.id()).ok());
+            for n in read.at(repo, inner.id(), outer_name, inner_name) {
+                if contains(my_inner_tree.as_ref().and(mine), n) || !is_tree(repo, n) {
                     continue;
                 }
                 add.push(n.clone());
@@ -163,11 +161,13 @@ pub fn leaves(repo: &Repository, container: Option<&Tree>) -> Vec<String> {
     let mut out = Vec::new();
     let Some(tree) = container else { return out };
     let mut read = Leaves::default();
-    for ab in tree {
-        let (Some(abn), Ok(ab_t)) = (ab.name().filter(|n| hex2(n)), repo.find_tree(ab.id())) else { continue };
-        for cd in &ab_t {
-            let Some(cdn) = cd.name().filter(|n| hex2(n) && cd.filemode() == MODE_TREE) else { continue };
-            out.extend_from_slice(read.at(repo, cd.id(), abn, cdn));
+    for outer in tree {
+        let (Some(outer_name), Ok(outer_tree)) = (outer.name().filter(|n| hex2(n)), repo.find_tree(outer.id())) else {
+            continue;
+        };
+        for inner in &outer_tree {
+            let Some(inner_name) = inner.name().filter(|n| hex2(n) && inner.filemode() == MODE_TREE) else { continue };
+            out.extend_from_slice(read.at(repo, inner.id(), outer_name, inner_name));
         }
     }
     out

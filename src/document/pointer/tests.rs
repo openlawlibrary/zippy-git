@@ -167,7 +167,7 @@ fn damaged_lines_are_refused() {
 
 #[test]
 fn a_pointer_has_limits() {
-    refused(&" ".repeat(crate::MAX_POINTER_BYTES + 1), "larger than");
+    refused(&" ".repeat(limits::MAX_POINTER_BYTES + 1), "larger than");
     let entries = "ENTRY a\n".repeat(MAX_ENTRIES);
     let most = pointer(PROFILE, &[DEFAULTS, entries.trim_end()]);
     assert_eq!(parse(&most).unwrap().entries.len(), MAX_ENTRIES);

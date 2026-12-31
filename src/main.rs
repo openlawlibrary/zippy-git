@@ -85,9 +85,6 @@ use std::{panic, process};
 
 use git2::opts;
 
-/// A pointer is a few KB; never read a large blob to find out.
-pub const MAX_POINTER_BYTES: usize = 1 << 20;
-
 /// libgit2 re-hashes every object it reads (SHA-1 with collision detection)
 /// and checks that every object a new tree names exists. git does neither on
 /// a plain read; smudge checks each rebuilt document against its sha256 and

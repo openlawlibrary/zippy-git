@@ -16,6 +16,7 @@ use crate::compression::{deduce, patch, preflate};
 use crate::document::pointer::{self, Entry, Pointer};
 use crate::document::ziplayout::{self, METHOD_DEFLATE, METHOD_STORE};
 use crate::document::{reuse, verified};
+use crate::git::MODE_TREE;
 use crate::limits;
 use crate::num::to_u64;
 use crate::storage::{container, lfs};
@@ -112,22 +113,22 @@ const PARALLEL_MIN: usize = 256 * 1024;
 fn entry_part<'parts>(
     parts: &'parts Parts,
     n: usize,
-    ent: &Entry,
+    entry: &Entry,
     profile: Prof,
     rebuilt: &'parts HashMap<usize, Vec<u8>>,
 ) -> Result<ziplayout::Part<'parts>> {
-    let (lfh, pol) = (&ent.lfh, &ent.policy);
-    if ent.is_dir {
+    let (lfh, policy) = (&entry.lfh, &entry.policy);
+    if entry.is_dir {
         return Ok((Cow::Borrowed(ziplayout::dir_data(lfh.method)), 0, 0));
     }
-    if pol.opaque {
+    if policy.opaque {
         return Ok((Cow::Borrowed(part(parts, &ziplayout::opaque_path(n))?), 0, 0));
     }
-    let raw = part(parts, &ziplayout::entry_path(n, ent))?;
+    let raw = part(parts, &ziplayout::entry_path(n, entry))?;
     let crc = crc32_of(raw);
     let residual = |comp: Vec<u8>| -> Result<Vec<u8>> {
-        if pol.residual {
-            patch::apply_patch(&comp, part(parts, &ziplayout::residual_path(n, &ent.name, pol.part))?)
+        if policy.residual {
+            patch::apply_patch(&comp, part(parts, &ziplayout::residual_path(n, &entry.name, policy.part))?)
         } else {
             Ok(comp)
         }
@@ -135,26 +136,26 @@ fn entry_part<'parts>(
     let comp: Cow<[u8]> = if lfh.method == METHOD_STORE {
         Cow::Borrowed(raw)
     } else if lfh.method != METHOD_DEFLATE {
-        return Err(Error(format!("Unsupported method {} for {}", lfh.method, ent.name)));
-    } else if let Some(settings) = &pol.deflate {
-        let model = deduce::parse_model(settings, &pol.events)?;
+        return Err(Error(format!("Unsupported method {} for {}", lfh.method, entry.name)));
+    } else if let Some(settings) = &policy.deflate {
+        let model = deduce::parse_model(settings, &policy.events)?;
         Cow::Owned(residual(deduce::compress(raw, &model)?)?)
     } else if let Some(bytes) = rebuilt.get(&n) {
         Cow::Borrowed(&**bytes)
     } else {
-        let own = match &pol.profile {
+        let own = match &policy.profile {
             Some(path) => profile_for(path)?,
             None => profile,
         };
         match own {
             Prof::Fallback | Prof::Original => {
-                return Err(Error(format!("{}: nothing says how it was compressed", ent.name)));
+                return Err(Error(format!("{}: nothing says how it was compressed", entry.name)));
             }
             Prof::Named(named) => {
-                let compress = || profiles::compress_entry(raw, &named, &pol.breaks);
-                let blob = parts.files.get(&ziplayout::entry_path(n, ent)).and_then(|part| part.blob);
+                let compress = || profiles::compress_entry(raw, &named, &policy.breaks);
+                let blob = parts.files.get(&ziplayout::entry_path(n, entry)).and_then(|part| part.blob);
                 match blob {
-                    Some(id) if pol.breaks == Breaks::None => {
+                    Some(id) if policy.breaks == Breaks::None => {
                         let stream = reuse::stream(id, &named, compress)?;
                         Cow::Owned(Arc::try_unwrap(stream).unwrap_or_else(|shared| shared.to_vec()))
                     }
@@ -169,13 +170,7 @@ fn entry_part<'parts>(
 /// The archive, in memory, from the parts and the pointer's entries.
 #[expect(clippy::indexing_slicing, reason = "`parallel_n` counts up to the length it is given")]
 #[expect(clippy::expect_used, reason = "Every entry got a result, and the writer goes through the entries once")]
-pub fn build_docx_bytes(
-    parts: &Parts,
-    entries: &[Entry],
-    profile: Prof,
-    comment: &[u8],
-    layout: bool,
-) -> Result<Vec<u8>> {
+pub fn build_archive(parts: &Parts, entries: &[Entry], profile: Prof, comment: &[u8], layout: bool) -> Result<Vec<u8>> {
     // Two entries never share a part: each would be compressed again in full.
     let mut seen = HashSet::new();
     for (n, entry) in entries.iter().enumerate() {
@@ -217,35 +212,35 @@ pub fn build_docx_bytes(
 
 /// The paths in the parts tree that rebuilding `ptr` reads.
 fn wanted_parts(ptr: &Pointer) -> HashSet<String> {
-    let mut w = HashSet::new();
+    let mut paths = HashSet::new();
     if ptr.profile == pointer::ORIGINAL_PROFILE {
-        w.insert(ziplayout::ORIGINAL.to_owned());
-        return w;
+        paths.insert(ziplayout::ORIGINAL.to_owned());
+        return paths;
     }
     if ptr.layout {
-        w.insert(ziplayout::LAYOUT.to_owned());
+        paths.insert(ziplayout::LAYOUT.to_owned());
     }
     for (n, entry) in ptr.entries.iter().enumerate() {
         if entry.is_dir {
             continue;
         }
         if entry.policy.opaque {
-            w.insert(ziplayout::opaque_path(n));
+            paths.insert(ziplayout::opaque_path(n));
             continue;
         }
-        w.insert(ziplayout::entry_path(n, entry));
+        paths.insert(ziplayout::entry_path(n, entry));
         if entry.policy.residual {
-            w.insert(ziplayout::residual_path(n, &entry.name, entry.policy.part));
+            paths.insert(ziplayout::residual_path(n, &entry.name, entry.policy.part));
         }
     }
-    w
+    paths
 }
 
 /// The files of a parts tree that `wanted` names, in memory; LFS parts
 /// resolved in one batch. Nothing else in the tree is opened: the tree is
 /// whatever the pointer's author chose.
 pub fn read_parts(repo: &Repository, tree: &git2::Tree, wanted: &HashSet<String>) -> Result<Parts> {
-    if wanted.iter().any(|w| w.bytes().filter(|&byte| byte == b'/').count() > limits::MAX_NAME_DEPTH + 4) {
+    if wanted.iter().any(|paths| paths.bytes().filter(|&byte| byte == b'/').count() > limits::MAX_NAME_DEPTH + 4) {
         return Err(Error("an entry name has more folder levels than a parts tree can".into()));
     }
     // every folder above a wanted path
@@ -325,7 +320,7 @@ impl PartReader<'_> {
         for entry in tree {
             let name = String::from_utf8_lossy(entry.name_bytes());
             let path = format!("{prefix}{name}");
-            let is_dir = entry.filemode() == 0o040_000;
+            let is_dir = entry.filemode() == MODE_TREE;
             if (is_dir && !self.folders.contains(path.as_str())) || (!is_dir && !self.wanted.contains(&path)) {
                 continue;
             }
@@ -414,7 +409,7 @@ fn wait_if_large(left: u64, large: &mut Option<MutexGuard<'static, ()>>) {
 }
 
 /// The original document from the pointer, or an error; never wrong bytes.
-pub fn recreate_docx(repo: &Repository, ptr: &Pointer, path: &str) -> Result<Vec<u8>> {
+pub fn rebuild(repo: &Repository, ptr: &Pointer, path: &str) -> Result<Vec<u8>> {
     info!("Creating document from parts tree {} (pointer format {})", ptr.tree, pointer::format_version(ptr.version));
     let profile = profile_for(&ptr.profile)?;
     let mut names: Vec<&str> = ptr.entries.iter().filter_map(|entry| entry.policy.profile.as_deref()).collect();
@@ -423,11 +418,11 @@ pub fn recreate_docx(repo: &Repository, ptr: &Pointer, path: &str) -> Result<Vec
     for n in names {
         profile_for(n)?;
     }
-    if let Some(fb) = &ptr.fallback {
+    if let Some(tool) = &ptr.fallback {
         let have = preflate::version();
-        if &have != fb {
+        if &have != tool {
             return Err(Error(format!(
-                "pointer was written with {fb} but this build has {have}; use a git-zippy build with {fb}"
+                "pointer was written with {tool} but this build has {have}; use a git-zippy build with {tool}"
             )));
         }
     }
@@ -450,13 +445,13 @@ pub fn recreate_docx(repo: &Repository, ptr: &Pointer, path: &str) -> Result<Vec
             ))
         })?;
     let parts = read_parts(source, &tree, &wanted_parts(ptr))?;
-    let docx = match profile {
+    let document = match profile {
         Prof::Original => part(&parts, ziplayout::ORIGINAL)?.to_vec(),
         Prof::Fallback | Prof::Named(_) => {
-            build_docx_bytes(&parts, &ptr.entries, profile, &ptr.archive_comment, ptr.layout)?
+            build_archive(&parts, &ptr.entries, profile, &ptr.archive_comment, ptr.layout)?
         }
     };
-    let sha = sha256_hex(&docx);
+    let sha = sha256_hex(&document);
     info!("Emit profile: {}, sha={sha}", ptr.profile);
     if sha != ptr.hash {
         crate::error!("Hash mismatch. Expected: {}, Got: {sha} (profile={})", ptr.hash, ptr.profile);
@@ -466,7 +461,7 @@ pub fn recreate_docx(repo: &Repository, ptr: &Pointer, path: &str) -> Result<Vec
         )));
     }
     info!("Smudged {path}: profile={}, tree={}", ptr.profile, ptr.tree);
-    Ok(docx)
+    Ok(document)
 }
 
 /// The document for `data`, the blob git hands the filter for `path`.
@@ -483,7 +478,7 @@ pub fn smudge_bytes(opened: Option<&Repository>, path: &str, data: &[u8]) -> Res
         Error(format!("{shown}: {err}"))
     })?;
     let repo = opened.ok_or_else(|| Error("no repository".into()))?;
-    recreate_docx(repo, &ptr, shown).inspect(|_| verified::add_text(repo, data)).map_err(|err| {
+    rebuild(repo, &ptr, shown).inspect(|_| verified::add_text(repo, data)).map_err(|err| {
         if is_partial_clone(repo) {
             Error(format!(
                 "this is a partial clone (--filter), which git zippy does not support yet: \

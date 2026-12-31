@@ -56,8 +56,8 @@ pub fn install(local: bool, force: bool) -> Result<i32> {
     if let Some(repo_dir) = &repo {
         let uses = !track::zippy_lines(repo_dir).is_empty();
         if local || uses {
-            for (key, value) in setup::setup_repo(repo_dir, force) {
-                println!("  {key}: {value}");
+            for step in setup::setup_repo(repo_dir, force) {
+                println!("  {}: {}", step.what, step.outcome);
             }
         }
         if uses
@@ -82,8 +82,8 @@ pub fn uninstall(local: bool) -> i32 {
     git::run(&["config", scope, "--unset", "zippy.python"], None);
     println!("filter configuration removed ({})", if local { "this repository" } else { "~/.gitconfig" });
     if let Some(repo) = repo_dir() {
-        for (key, value) in setup::remove_repo(&repo) {
-            println!("  {key}: {value}");
+        for step in setup::remove_repo(&repo) {
+            println!("  {}: {}", step.what, step.outcome);
         }
     }
     println!("documents, pointers and refs/zippy/parts are kept");

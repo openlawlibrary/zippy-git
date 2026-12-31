@@ -14,6 +14,15 @@ use git2::Repository;
 
 use crate::util::{self, Error, Result};
 
+/// The mode git gives a folder in a tree.
+pub const MODE_TREE: i32 = 0o040_000;
+/// The mode of an ordinary file.
+pub const MODE_FILE: i32 = 0o100_644;
+/// The mode of a file that can be run.
+pub const MODE_PROGRAM: i32 = 0o100_755;
+/// The mode of a symbolic link.
+pub const MODE_LINK: i32 = 0o120_000;
+
 /// The repository git is working on. git runs filters and hooks with
 /// `GIT_DIR` set when the repository is not simply above the current folder
 /// (`git --git-dir=X --work-tree=Y`, `git -C`, some worktree set-ups).

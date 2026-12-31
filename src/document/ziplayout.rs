@@ -48,8 +48,8 @@ pub fn part_path(n: usize, name: &str) -> String {
 }
 
 /// Where the plain bytes of entry `n` are in the parts tree.
-pub fn entry_path(n: usize, ent: &Entry) -> String {
-    if ent.policy.part.is_some() { part_path(n, &ent.name) } else { ent.name.clone() }
+pub fn entry_path(n: usize, entry: &Entry) -> String {
+    if entry.policy.part.is_some() { part_path(n, &entry.name) } else { entry.name.clone() }
 }
 
 /// Where the residual of entry `n` is in the parts tree; `part` as in the entry's policy.
@@ -83,15 +83,15 @@ pub fn write_archive<'data>(
 ) -> Result<Vec<u8>> {
     let mut out: Vec<u8> = Vec::new();
     let mut cd: Vec<u8> = Vec::new();
-    for (n, ent) in entries.iter().enumerate() {
-        let (lfh, directory, pol) = (&ent.lfh, &ent.cd, &ent.policy);
+    for (n, entry) in entries.iter().enumerate() {
+        let (lfh, directory, policy) = (&entry.lfh, &entry.cd, &entry.policy);
         let lfh_off = to_u64(out.len());
-        let (comp, crc, usize_) = part(n, ent)?;
+        let (comp, crc, unpacked) = part(n, entry)?;
         let csize = to_u64(comp.len());
-        if csize >= 0xFFFF_FFFF || usize_ >= 0xFFFF_FFFF || lfh_off >= 0xFFFF_FFFF {
+        if csize >= 0xFFFF_FFFF || unpacked >= 0xFFFF_FFFF || lfh_off >= 0xFFFF_FFFF {
             return Err(Error("zip64 is not supported (an entry or offset exceeds 4 GiB)".into()));
         }
-        let use_dd = pol.use_data_descriptor;
+        let use_dd = policy.use_data_descriptor;
         if n == 0 {
             // a guess, not a promise: never more than 1 GiB up front, and a
             // refusal is this document's failure, not the process's
@@ -105,23 +105,23 @@ pub fn write_archive<'data>(
         for value in [
             if use_dd { 0 } else { crc },
             if use_dd { 0 } else { to_u32(csize) },
-            if use_dd { 0 } else { to_u32(usize_) },
+            if use_dd { 0 } else { to_u32(unpacked) },
         ] {
             out.extend_from_slice(&value.to_le_bytes());
         }
-        out.extend_from_slice(&to_u16(ent.name_raw.len()).to_le_bytes());
+        out.extend_from_slice(&to_u16(entry.name_raw.len()).to_le_bytes());
         out.extend_from_slice(&to_u16(lfh.extra.len()).to_le_bytes());
-        out.extend_from_slice(&ent.name_raw);
+        out.extend_from_slice(&entry.name_raw);
         out.extend_from_slice(&lfh.extra);
         if let Some(list) = regions.as_deref_mut() {
             list.push((out.len(), comp.len()));
         }
         out.extend_from_slice(&comp);
         if use_dd {
-            if pol.dd_has_signature {
+            if policy.dd_has_signature {
                 out.extend_from_slice(&SIG_DD.to_le_bytes());
             }
-            for value in [crc, to_u32(csize), to_u32(usize_)] {
+            for value in [crc, to_u32(csize), to_u32(unpacked)] {
                 out.extend_from_slice(&value.to_le_bytes());
             }
         }
@@ -136,11 +136,11 @@ pub fn write_archive<'data>(
         ] {
             cd.extend_from_slice(&value.to_le_bytes());
         }
-        for value in [crc, to_u32(csize), to_u32(usize_)] {
+        for value in [crc, to_u32(csize), to_u32(unpacked)] {
             cd.extend_from_slice(&value.to_le_bytes());
         }
         for value in [
-            to_u16(ent.name_raw.len()),
+            to_u16(entry.name_raw.len()),
             to_u16(directory.extra.len()),
             to_u16(directory.comment.len()),
             0,
@@ -150,7 +150,7 @@ pub fn write_archive<'data>(
         }
         cd.extend_from_slice(&directory.external_attr.to_le_bytes());
         cd.extend_from_slice(&to_u32(lfh_off).to_le_bytes());
-        cd.extend_from_slice(&ent.name_raw);
+        cd.extend_from_slice(&entry.name_raw);
         cd.extend_from_slice(&directory.extra);
         cd.extend_from_slice(&directory.comment);
     }
@@ -232,9 +232,9 @@ fn gaps(regions: &[(usize, usize)], total: usize, order: &[usize]) -> (Vec<(usiz
     let mut gaps = vec![(0, 0); regions.len()];
     let mut prev = 0;
     for &n in order {
-        let (off, ln) = regions[n];
+        let (off, len) = regions[n];
         gaps[n] = (prev, off);
-        prev = off + ln;
+        prev = off + len;
     }
     (gaps, (prev, total))
 }
@@ -255,11 +255,11 @@ pub fn make_layout(
     order.sort_by_key(|&n| (orig_regions[n].0, n));
     let mut prev_end = 0;
     for &n in &order {
-        let (off, ln) = orig_regions[n];
-        if off < prev_end || off + ln > original.len() {
+        let (off, len) = orig_regions[n];
+        if off < prev_end || off + len > original.len() {
             return Err(Error("entries overlap or run past the end".into()));
         }
-        prev_end = off + ln;
+        prev_end = off + len;
     }
     let (o_gaps, o_tail) = gaps(orig_regions, original.len(), &order);
     let w_order: Vec<usize> = (0..w_regions.len()).collect();
@@ -267,11 +267,11 @@ pub fn make_layout(
     let mut out = LAYOUT_MAGIC.to_vec();
     let mut diff_left = patch::DOC_DIFF_WORK;
     let mut gap = |old: (usize, usize), new: (usize, usize), patches: &mut Vec<u8>| {
-        let (ob, wb) = (&original[old.0..old.1], &written[new.0..new.1]);
-        if ob == wb {
+        let (theirs, ours) = (&original[old.0..old.1], &written[new.0..new.1]);
+        if theirs == ours {
             patches.push(3);
         } else {
-            let patch = patch::diff_patch_within(wb, ob, &mut diff_left);
+            let patch = patch::diff_patch_within(ours, theirs, &mut diff_left);
             patches.push(0);
             varint(to_u64(patch.len()), patches);
             patches.extend_from_slice(&patch);
@@ -330,15 +330,15 @@ pub fn apply_layout(written: &[u8], w_regions: &[(usize, usize)], patch: &[u8]) 
         let (number, next) = read_varint(patch, i)?;
         i = next;
         let n = to_usize(number);
-        let Some(pg) = pending.take() else { return Err(bad()) };
+        let Some(gap_patch) = pending.take() else { return Err(bad()) };
         if n >= w_regions.len() || mem::replace(&mut used[n], true) {
             return Err(bad());
         }
         let known = w_gaps[n];
-        if pg.is_empty() {
+        if gap_patch.is_empty() {
             out.extend_from_slice(&written[known.0..known.1]);
         } else {
-            out.extend_from_slice(&apply_patch(&written[known.0..known.1], pg)?);
+            out.extend_from_slice(&apply_patch(&written[known.0..known.1], gap_patch)?);
         }
         let (wo, wl) = w_regions[n];
         match kind {
@@ -352,13 +352,13 @@ pub fn apply_layout(written: &[u8], w_regions: &[(usize, usize)], patch: &[u8]) 
             _ => return Err(bad()),
         }
     }
-    let Some(pg) = pending else {
+    let Some(gap_patch) = pending else {
         return Err(Error("layout patch without its tail".into()));
     };
-    if pg.is_empty() {
+    if gap_patch.is_empty() {
         out.extend_from_slice(&written[w_tail.0..w_tail.1]);
     } else {
-        out.extend_from_slice(&apply_patch(&written[w_tail.0..w_tail.1], pg)?);
+        out.extend_from_slice(&apply_patch(&written[w_tail.0..w_tail.1], gap_patch)?);
     }
     Ok(out)
 }
