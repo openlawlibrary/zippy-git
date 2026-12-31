@@ -1,6 +1,6 @@
 # How to build the downloads
 
-This guide shows you how to make the files people install zippy-git from. You run the same script once on Linux and once on Windows; each system builds its own download.
+This guide shows you how to make the files people install zippy-git from. You run the same command once on Linux and once on Windows; each system builds its own download. For a release, GitHub does this: see [How to publish a release](publish-a-release.md).
 
 ## Before you start
 

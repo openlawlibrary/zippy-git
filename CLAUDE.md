@@ -44,6 +44,8 @@ Run clippy on Windows too when code for Windows changed, and once without `--fea
 
 CI (`.github/workflows/ci.yml`) runs both, the suite on Linux and Windows, coverage, and `cargo perf` against the version before (reports only). Its Rust version is fixed there; raise it by hand. It also builds with the oldest version that `Cargo.toml` names (`rust-version`), so a newer library function fails there.
 
+`packaging/` is a package of its own in the workspace, never published, so that what it needs stays out of the program. `.github/workflows/release.yml` turns a tag into a draft release (`docs/how-to/publish-a-release.md`).
+
 All of clippy's rules are on. The few that are off for the whole program are listed in `src/main.rs`, each with its reason. Elsewhere:
 
 - A warning that is wrong gets `#[expect(clippy::<rule>, reason = "...")]` on that one function. `expect` complains itself once it is no longer needed; `allow` does not.
@@ -57,7 +59,7 @@ The test suite has the `pedantic` rules on; its exceptions are in `tests/suite/m
 The tests are described in `tests/README.md`. They run the finished program. Unit tests, for what git cannot reach, are in a `tests.rs` in the folder of their module, apart from the code so that coverage counts only the program.
 
 - `cargo suite` builds with `--features fault-injection` into `target-test`, so that tests can make zippy fail on purpose. `git-zippy version` then says `(test build: fault injection)`. Never ship that one.
-- Run it a second time with `ZIPPY_TEST_AUTOCRLF=true`. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
+- On Windows run it with `ZIPPY_TEST_AUTOCRLF=true`, what Git for Windows sets; CI does. On Linux one test turns the setting on, so a second run is needed only when the handling of line ends changes. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
 - Cover every change with a test, and see that test fail without the change.
 
 Last full results (2026-12-31): Linux 606 passed, with `core.autocrlf` false and true; Windows 576, with true (30 tests need Linux); unit tests 98 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
@@ -119,7 +121,7 @@ To do, no decision needed:
 
 - macOS (Apple silicon, perhaps Intel): build it, run the suite and the golden pointers there, add it to CI and to `packaging/`. Check first that zlib-ng gives the same bytes on ARM, where it uses other code; the pointers depend on it.
 - CI: remove `--report-only` from the speed job once some runs show how much GitHub's machines vary.
-- Releases: publish the downloads that `packaging/build.py` makes (GitHub Actions on a tag), then link them in `docs/how-to/install.md`. Later: signing the Windows program, winget, `.deb`/`.rpm`.
+- Release 0.1.0: `docs/how-to/publish-a-release.md`; then take "not published yet" out of `docs/how-to/install.md`. Later: signing the Windows program, winget, Homebrew with macOS, `.deb`/`.rpm`.
 - Profiles for Google Docs, Apple Pages, WPS and OnlyOffice: no sample documents yet. They work through the slower tiers.
 - `git zippy forget`: remove a document from history. The container's commits are cumulative, so each one since the document was added has to be rewritten, and other clones must not bring it back.
 - Clones download every version of every document. Option: fetch parts trees by id when a checkout needs them; GitHub's support for that is not checked.

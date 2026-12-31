@@ -1,0 +1,115 @@
+# A tag such as v0.1.0 builds and tests the downloads and puts them into a draft
+# release, which a person then publishes. See docs/how-to/publish-a-release.md.
+# Without a tag (started by hand, or a change to the packaging) it does the same
+# but makes no release: the downloads are attached to the run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [packaging/**, Cargo.toml, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  # The same as in ci.yml.
+  RUST_VERSION: "1.99.1"
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Version, changelog and crate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - name: The tag, Cargo.toml and CHANGELOG.md name the same version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME, Cargo.toml says $version"; exit 1; }
+          grep -qF "## [$version]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section [$version]"; exit 1; }
+      # Builds the crate from only the files that crates.io would get.
+      - run: cargo package --locked --package zippy-git
+
+  downloads:
+    name: Download (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - name: Install zig, which links for older Linux systems
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - run: cargo --locked downloads
+      - run: cargo --locked test-downloads
+      - name: Run the test suite against the program in the download
+        run: |
+          mkdir unpacked
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -ounpacked dist/zippy-git-*-windows-x64.zip
+            ZIPPY_BIN=$(cygpath -w "$PWD"/unpacked/*/git-zippy.exe)
+          else
+            tar xzf dist/zippy-git-*-linux-x64.tar.gz -C unpacked
+            ZIPPY_BIN=$(echo "$PWD"/unpacked/*/git-zippy)
+          fi
+          export ZIPPY_BIN
+          cargo test --locked --release --no-fail-fast --test suite
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: downloads-${{ matrix.os }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+
+  draft:
+    name: Draft release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [check, downloads]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # this version's section of the changelog, without its heading and the links at the end
+          awk -v heading="## [$version]" '
+            index($0, heading) == 1 { on = 1; next }
+            on && (/^## / || /^\[[^]]*\]: /) { exit }
+            on' CHANGELOG.md > notes.md
+          cd dist
+          sha256sum zippy-git-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "zippy-git $version" --notes-file ../notes.md zippy-git-* SHA256SUMS
