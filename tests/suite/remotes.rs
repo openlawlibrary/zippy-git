@@ -131,9 +131,9 @@ fn sync_after_set_url_asks_the_new_place() {
     checks::not_there(&other, &elsewhere);
 }
 
-/// A second remote lists a commit that this clone never pushed there with its
-/// parts. sync and the next push send it nothing of that commit, and sync says
-/// what it did not repair.
+/// A second remote lists a commit that this clone never pushed there. sync and
+/// the next push send it nothing of that commit, and sync says what it did not
+/// repair.
 #[test]
 fn sync_sends_nothing_for_a_commit_a_remote_only_lists() {
     let (scenario, p) = one();
@@ -141,7 +141,9 @@ fn sync_sends_nothing_for_a_commit_a_remote_only_lists() {
     let (other, url) = scenario.bare("other.git");
     p.run(&["remote", "add", "other", &url]);
     p.run(&["push", "-q", "other", "main"]);
-    p.run(&["push", "-q", "--no-verify", &url, &format!("{commit}:refs/heads/listed")]);
+    // not pushed from here: git 2.56 notes a push by URL as a branch of the remote with that URL
+    other.run(&["fetch", "-q", &scenario.url, "private:refs/heads/listed"]);
+    assert_eq!(other.rev_parse("refs/heads/listed"), Some(commit));
     checks::not_there(&other, &elsewhere);
     let said = p.run(&["zippy", "sync", "other"]).stderr();
     checks::not_there(&other, &elsewhere);
