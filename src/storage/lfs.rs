@@ -12,7 +12,7 @@ use std::{env, fs, str, thread};
 
 use crate::num::to_u64;
 use crate::threads;
-use crate::util::{self, Error, Result, sha256_hex};
+use crate::util::{self, Error, ErrorKind, Result, sha256_hex};
 use crate::{debug, info, warning};
 
 /// The first line of every LFS pointer.
@@ -190,18 +190,14 @@ pub fn without_credentials(text: &str) -> String {
     out
 }
 
-/// Starts the message for an LFS server that git-lfs has no login for;
-/// `smudge::failure_report` adds what to do about it.
-pub const NO_LOGIN: &str = "git-lfs has no login for the LFS server";
-
 /// What this git command knows about the LFS server's login.
 enum Login {
     /// nothing was fetched yet
     Unknown,
     /// a fetch got an answer other than "no login"
     Asked,
-    /// the message every later fetch gets
-    Missing(String),
+    /// the error every later fetch gets
+    Missing(Error),
 }
 
 /// What the fetches of this process have found out so far.
@@ -213,21 +209,21 @@ static LOGIN: Mutex<Login> = Mutex::new(Login::Unknown);
 fn fetch(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
     let mut login = util::lock(&LOGIN);
     match &*login {
-        Login::Missing(message) => Err(Error(message.clone())),
+        Login::Missing(err) => Err(err.clone()),
         Login::Asked => {
             drop(login);
             let result = fetch_retrying(workdir, oid, size);
             if let Err(err) = &result
-                && err.0.starts_with(NO_LOGIN)
+                && err.kind == ErrorKind::NoLogin
             {
-                *util::lock(&LOGIN) = Login::Missing(err.0.clone());
+                *util::lock(&LOGIN) = Login::Missing(err.clone());
             }
             result
         }
         Login::Unknown => {
             let result = fetch_retrying(workdir, oid, size);
             *login = match &result {
-                Err(err) if err.0.starts_with(NO_LOGIN) => Login::Missing(err.0.clone()),
+                Err(err) if err.kind == ErrorKind::NoLogin => Login::Missing(err.clone()),
                 _ => Login::Asked,
             };
             result
@@ -237,7 +233,7 @@ fn fetch(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
 
 /// The error for a failed `git lfs smudge`, on one line. git-lfs prints
 /// "Downloading ..." first and the reason later, behind the object's name.
-fn smudge_error(oid: &str, stderr: &str) -> String {
+fn smudge_error(oid: &str, stderr: &str) -> Error {
     let text = without_credentials(stderr.trim());
     let named = format!("({oid}): ");
     let reason = match text.lines().find_map(|line| line.split_once(named.as_str())) {
@@ -251,15 +247,18 @@ fn smudge_error(oid: &str, stderr: &str) -> String {
             .join(" "),
     };
     if reason.is_empty() {
-        return format!("git lfs smudge failed for {oid}: git-lfs gave no reason");
+        return Error::new(format!("git lfs smudge failed for {oid}: git-lfs gave no reason"));
     }
     let cause = reason.strip_prefix("batch response: ").unwrap_or(&reason);
     if (cause.contains("Git credentials for ") && cause.contains("not found"))
         || cause.contains("Authentication required")
     {
-        return format!("{NO_LOGIN} ({})", cause.trim_end_matches('.'));
+        return Error {
+            message: format!("git-lfs has no login for the LFS server ({})", cause.trim_end_matches('.')),
+            kind: ErrorKind::NoLogin,
+        };
     }
-    format!("git lfs smudge failed for {oid}: {cause}")
+    Error::new(format!("git lfs smudge failed for {oid}: {cause}"))
 }
 
 /// Several git-lfs processes run at once, and git-lfs writes to .git/config
@@ -270,7 +269,7 @@ fn fetch_retrying(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
     let mut tries = 0;
     loop {
         match fetch_once(workdir, oid, size) {
-            Err(err) if tries < 4 && err.0.contains("config") && err.0.contains("Permission denied") => {
+            Err(err) if tries < 4 && err.message.contains("config") && err.message.contains("Permission denied") => {
                 tries += 1;
                 thread::sleep(Duration::from_millis(100 * tries));
             }
@@ -289,7 +288,7 @@ fn fetch_once(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|err| Error(format!("git lfs smudge failed for {oid}: {err}")))?;
+        .map_err(|err| Error::new(format!("git lfs smudge failed for {oid}: {err}")))?;
     let ptr = make_pointer(oid, size);
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let writer = thread::spawn(move || {
@@ -320,7 +319,7 @@ fn fetch_once(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         debug!("LFS: git lfs smudge failed for {oid}: {}", without_credentials(stderr.trim()));
-        return Err(Error(smudge_error(oid, &stderr)));
+        return Err(smudge_error(oid, &stderr));
     }
     if to_u64(out.stdout.len()) != size || sha256_hex(&out.stdout) != oid {
         let hint = if env::var_os("GIT_LFS_SKIP_SMUDGE").is_some() {
@@ -328,7 +327,7 @@ fn fetch_once(workdir: &Path, oid: &str, size: u64) -> Result<Vec<u8>> {
         } else {
             ""
         };
-        return Err(Error(format!("LFS object {oid} could not be fetched{hint}")));
+        return Err(Error::new(format!("LFS object {oid} could not be fetched{hint}")));
     }
     Ok(out.stdout)
 }
@@ -357,7 +356,10 @@ pub fn resolve_all(repo: &git2::Repository, wanted: &[(String, u64)]) -> Result<
         let failed = AtomicBool::new(false);
         let results = threads::parallel_n(missing.len(), FETCH_WORKERS, |i| {
             if failed.load(atomic::Ordering::Relaxed) {
-                return Err(util::Error("not fetched: another LFS object of this document failed".into()));
+                return Err(Error {
+                    message: "not fetched: another LFS object of this document failed".into(),
+                    kind: ErrorKind::Skipped,
+                });
             }
             let (oid, size) = &missing[i];
             let result = fetch(&workdir, oid, *size);
@@ -368,9 +370,9 @@ pub fn resolve_all(repo: &git2::Repository, wanted: &[(String, u64)]) -> Result<
         });
         // the first failure in order may be one that was skipped: report a real one
         if let Some(Err(err)) =
-            results.iter().find(|result| result.as_ref().is_err_and(|err| !err.0.starts_with("not fetched:")))
+            results.iter().find(|result| result.as_ref().is_err_and(|err| err.kind != ErrorKind::Skipped))
         {
-            return Err(util::Error(err.0.clone()));
+            return Err(err.clone());
         }
         for ((oid, _), result) in missing.into_iter().zip(results) {
             out.insert(oid, result?);

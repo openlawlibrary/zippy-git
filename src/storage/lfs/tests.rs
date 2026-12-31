@@ -20,7 +20,7 @@ fn a_url_loses_its_user_and_token() {
     assert_eq!(strip("https://u:p@h/p#frag"), "https://h/p?...");
 }
 
-fn git_lfs_says(reason: &str) -> String {
+fn git_lfs_says(reason: &str) -> Error {
     let oid = "7".repeat(64);
     smudge_error(
         &oid,
@@ -34,24 +34,29 @@ fn git_lfs_says(reason: &str) -> String {
 #[test]
 fn the_reason_is_shown_not_the_progress_line() {
     assert_eq!(
-        git_lfs_says("batch response: no access"),
+        git_lfs_says("batch response: no access").message,
         format!("git lfs smudge failed for {}: no access", "7".repeat(64))
     );
-    assert!(smudge_error("ab", "Downloading x (5 B)\nfatal: broken\n").ends_with("ab: fatal: broken"));
-    assert!(smudge_error("ab", "Downloading x (5 B)\n").ends_with("git-lfs gave no reason"));
+    assert!(smudge_error("ab", "Downloading x (5 B)\nfatal: broken\n").message.ends_with("ab: fatal: broken"));
+    assert!(smudge_error("ab", "Downloading x (5 B)\n").message.ends_with("git-lfs gave no reason"));
     // `fetch_retrying` looks for both words, which git-lfs prints on two lines
     assert!(
         smudge_error("ab", "Permission denied\nerror processing config file\n")
+            .message
             .ends_with("ab: Permission denied error processing config file")
     );
 }
 
 #[test]
 fn a_missing_login_is_recognised() {
-    let message = git_lfs_says("batch response: Git credentials for https://ana:s3cret@lfs.example/o/r not found.");
-    assert_eq!(message, format!("{NO_LOGIN} (Git credentials for https://lfs.example/o/r not found)"));
-    assert!(git_lfs_says("Authentication required: https://lfs.example/o/r").starts_with(NO_LOGIN));
-    assert!(!git_lfs_says("dial tcp: lookup lfs.example: no such host").starts_with(NO_LOGIN));
+    let err = git_lfs_says("batch response: Git credentials for https://ana:s3cret@lfs.example/o/r not found.");
+    assert_eq!(
+        err.message,
+        "git-lfs has no login for the LFS server (Git credentials for https://lfs.example/o/r not found)"
+    );
+    assert_eq!(err.kind, ErrorKind::NoLogin);
+    assert_eq!(git_lfs_says("Authentication required: https://lfs.example/o/r").kind, ErrorKind::NoLogin);
+    assert_eq!(git_lfs_says("dial tcp: lookup lfs.example: no such host").kind, ErrorKind::Other);
 }
 
 #[test]

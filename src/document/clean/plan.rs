@@ -1,30 +1,34 @@
 //! The decision how a document is described, before anything is stored.
 
-use std::borrow::{Cow, ToOwned};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::compression::breaks::Breaks;
-use crate::compression::deduce::Model;
 use crate::compression::preflate;
 use crate::compression::zlib::crc32_of;
+use crate::debug;
 use crate::document::clean::archive::{Item, assign_paths, locate, read_entries, unpack};
-use crate::document::clean::profile::{Assign, choose_profile};
+use crate::document::clean::profile::choose_profile;
 use crate::document::clean::tiers::{Residual, deduce_models, preflate_corrections, residuals};
-use crate::document::pointer::{self, Entry, Policy};
-use crate::document::ziplayout;
+use crate::document::zip_writer::{Content, dir_data};
+use crate::document::{layout_patch, part_paths, zip_writer};
+use crate::info;
 use crate::num::to_u64;
+use crate::pointer::{Entry, MainProfile, Recipe};
 use crate::text;
 use crate::util::{self, Error, Result};
-use crate::{debug, info};
 
-/// What the writer is handed for entry n.
-pub fn writer_part<'doc>(entry: &Entry, comp: &'doc [u8], data: Option<&[u8]>) -> ziplayout::Part<'doc> {
-    if entry.is_dir {
-        return (Cow::Borrowed(ziplayout::dir_data(entry.lfh.method)), 0, 0);
+/// What the writer is handed for an entry: its data as it stands in the zip.
+fn original_content<'doc>(item: &Item<'doc>) -> Content<'doc> {
+    if item.entry.is_dir {
+        return Content::unchecked(dir_data(item.entry.lfh.method));
     }
-    match data {
-        None => (Cow::Borrowed(comp), 0, 0),
-        Some(bytes) => (Cow::Borrowed(comp), crc32_of(bytes), to_u64(bytes.len())),
+    match &item.data {
+        None => Content::unchecked(item.comp),
+        Some(bytes) => {
+            Content { packed: Cow::Borrowed(item.comp), crc: crc32_of(bytes), unpacked: to_u64(bytes.len()) }
+        }
     }
 }
 
@@ -33,59 +37,40 @@ pub fn writer_part<'doc>(entry: &Entry, comp: &'doc [u8], data: Option<&[u8]>) -
 #[expect(clippy::indexing_slicing, reason = "The writer asks for the entries it was given, one per item")]
 fn layout(buf: &[u8], items: &[Item], comment: &[u8]) -> Result<Option<Vec<u8>>> {
     let entries: Vec<Entry> = items.iter().map(|item| item.entry.clone()).collect();
-    let mut regions = Vec::new();
-    let rebuilt = ziplayout::write_archive(
-        &entries,
-        &mut |n, entry| Ok(writer_part(entry, items[n].comp, items[n].data.as_deref())),
-        comment,
-        Some(&mut regions),
-    )?;
-    if rebuilt == buf {
+    let written = zip_writer::write_archive(&entries, &mut |n, _| Ok(original_content(&items[n])), comment)?;
+    if written.bytes == buf {
         return Ok(None);
     }
-    let orig: Vec<(usize, usize)> = items.iter().map(|item| item.region).collect();
-    let patch = ziplayout::make_layout(buf, &orig, &rebuilt, &regions)?;
-    if ziplayout::apply_layout(&rebuilt, &regions, &patch)? != buf {
-        return Err(Error("the layout patch does not rebuild it".into()));
+    let regions: Vec<Range<usize>> = items.iter().map(|item| item.region.clone()).collect();
+    let patch = layout_patch::make_layout(buf, &regions, &written)?;
+    if layout_patch::apply_layout(&written, &patch)? != buf {
+        return Err(Error::new("the layout patch does not rebuild it".into()));
     }
     Ok(Some(patch))
 }
 
 /// How a document will be stored.
 pub enum Plan<'doc> {
-    /// Whole, because it cannot be described as a zip.
-    Original {
-        /// why, for the user
-        reason: String,
-        /// files to store next to it, by path
-        parts: Vec<(String, Cow<'doc, [u8]>)>,
-        /// folders to store next to it
-        dirs: Vec<String>,
-    },
+    /// Whole, because it cannot be described as a zip; the text says why.
+    Whole(String),
     /// Unpacked, with all that is needed to rebuild it.
-    Pointer(Box<PointerPlan<'doc>>),
+    Unpacked(Box<UnpackedPlan<'doc>>),
 }
 
-/// What is stored for an unpacked document. The maps go by entry number.
-pub struct PointerPlan<'doc> {
-    /// the zip's entries
+/// What is stored for an unpacked document.
+pub struct UnpackedPlan<'doc> {
+    /// the zip's entries, each with the recipe that rebuilds it
     pub items: Vec<Item<'doc>>,
     /// the pointer's PROFILE line
-    pub profile: String,
-    /// the profile and breaks of the entries that a profile reproduces
-    pub assign: Assign,
+    pub profile: MainProfile,
     /// the pointer's FALLBACK line, when an entry has corrections
     pub fallback: Option<String>,
-    /// preflate's corrections
-    pub corrections: BTreeMap<usize, Vec<u8>>,
-    /// the deduced compressors
-    pub models: BTreeMap<usize, Model>,
-    /// what is stored for the entries nothing reproduces exactly
-    pub residual: BTreeMap<usize, Residual>,
+    /// what is stored for the entries nothing reproduces exactly, by entry number
+    pub residuals: BTreeMap<usize, Residual>,
     /// the patch for the bytes around the entries, when they are not the usual ones
     pub layout: Option<Vec<u8>>,
     /// the archive's comment
-    pub comment: Vec<u8>,
+    pub comment: &'doc [u8],
     /// path in the parts tree and entry number of each unpacked part
     pub parts: Vec<(String, usize)>,
     /// the zip's own folder entries
@@ -95,33 +80,39 @@ pub struct PointerPlan<'doc> {
 /// Goes through the tiers and decides how each entry of the document is described.
 pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
     util::debug_fail("plan")?;
-    let read = locate(buf).and_then(|(cd_off, cd_size, comment, base)| {
-        let mut items = read_entries(buf, cd_off, cd_size, base)?;
+    let read = locate(buf).and_then(|end| {
+        let mut items = read_entries(buf, &end)?;
         unpack(&mut items);
-        Ok((items, comment))
+        Ok((items, end.comment))
     });
     let (mut items, comment) = match read {
         Ok(result) => result,
-        Err(err) => {
-            return Ok(Plan::Original {
-                reason: format!("it is not a zip this extension can read ({err})"),
-                parts: Vec::new(),
-                dirs: Vec::new(),
-            });
-        }
+        Err(err) => return Ok(Plan::Whole(format!("it is not a zip this extension can read ({err})"))),
     };
     if items.is_empty() {
-        return Ok(Plan::Original { reason: "it has no zip entries".into(), parts: Vec::new(), dirs: Vec::new() });
+        return Ok(Plan::Whole("it has no zip entries".into()));
     }
     let parts = assign_paths(&mut items);
     let dirs: Vec<String> = items
         .iter()
-        .filter(|item| item.is_dir && ziplayout::safe_name(&item.name))
-        .map(|item| text::rstrip(&item.name, "/").to_owned())
+        .filter(|item| item.entry.is_dir && part_paths::safe_name(&item.entry.name))
+        .map(|item| text::rstrip(&item.entry.name, "/").to_owned())
         .collect();
     let layout_patch = layout(buf, &items, comment)?;
 
-    let (profile_name, assign) = choose_profile(&items)?;
+    let choice = choose_profile(&items)?;
+    let profile = choice.main.map_or(MainProfile::Fallback, |main| MainProfile::Known(*main));
+    if let Some(main) = choice.main {
+        info!("Recording compression profile: {main}");
+    }
+    let mut recipes: BTreeMap<usize, Recipe> = choice
+        .fits
+        .into_iter()
+        .map(|(i, fit)| {
+            let own = (MainProfile::Known(*fit.profile) != profile).then_some(*fit.profile);
+            (i, Recipe::Profile { own, breaks: fit.breaks })
+        })
+        .collect();
     let mut unexplained: Vec<(usize, String)> = Vec::new();
     let mut rest: BTreeSet<usize> = BTreeSet::new();
     for (i, item) in items.iter().enumerate().filter(|(_, item)| item.deflated()) {
@@ -129,88 +120,61 @@ pub fn plan_document(buf: &[u8]) -> Result<Plan<'_>> {
             unexplained.push((i, "it has no deflate data".to_owned()));
             continue;
         }
-        if !assign.contains_key(&i) {
+        if !recipes.contains_key(&i) {
             rest.insert(i);
         }
     }
-    let mut corrections = BTreeMap::new();
-    let mut models = BTreeMap::new();
-    let mut closest = HashMap::new();
+    let deduced = deduce_models(&items, &rest)?;
+    rest.retain(|i| !deduced.exact.contains_key(i));
+    recipes.extend(deduced.exact.into_iter().map(|(i, model)| (i, Recipe::Model { model, residual: false })));
+    let mut fallback = None;
     if !rest.is_empty() {
-        let (found, near) = deduce_models(&items, &rest)?;
-        for i in found.keys() {
-            rest.remove(i);
-        }
-        models = found;
-        closest = near;
+        let made = preflate_corrections(&items, &rest);
+        fallback = (!made.corrections.is_empty()).then(preflate::version);
+        recipes.extend(made.corrections.into_iter().map(|(i, bytes)| (i, Recipe::Preflate(bytes))));
+        unexplained.extend(made.failed);
     }
-    if !rest.is_empty() {
-        let (made, failed) = preflate_corrections(&items, &rest);
-        corrections = made;
-        unexplained.extend(failed);
+    let residuals = residuals(&items, &unexplained, &deduced.nearest)?;
+    recipes
+        .extend(residuals.iter().map(|(&i, found)| (i, Recipe::Model { model: found.model.clone(), residual: true })));
+    for (i, item) in items.iter_mut().enumerate() {
+        item.entry.recipe = if item.opaque.is_some() { Recipe::Opaque } else { recipes.remove(&i).unwrap_or_default() };
+        log_entry(item);
     }
-    let residual = residuals(&items, &unexplained, &closest)?;
-    let profile = match profile_name {
-        Some(path) => {
-            info!("Recording compression profile: {path}");
-            path.to_owned()
-        }
-        None => pointer::FALLBACK_PROFILE.to_owned(),
-    };
-    let fallback = (!corrections.is_empty()).then(preflate::version);
-    Ok(Plan::Pointer(Box::new(PointerPlan {
+    Ok(Plan::Unpacked(Box::new(UnpackedPlan {
         items,
         profile,
-        assign,
         fallback,
-        corrections,
-        models,
-        residual,
+        residuals,
         layout: layout_patch,
-        comment: comment.to_vec(),
+        comment,
         parts,
         dirs,
     })))
 }
 
-/// The entries as the pointer describes them: each with the tier that rebuilds it.
-pub fn pointer_entries(plan: &PointerPlan) -> Vec<Entry> {
-    let mut out = Vec::with_capacity(plan.items.len());
-    for (i, item) in plan.items.iter().enumerate() {
-        let (name, breaks) = match plan.assign.get(&i) {
-            Some((profile, breaks)) => (Some(*profile), breaks.clone()),
-            None => (None, Breaks::None),
-        };
-        let (kind, offsets) = match &breaks {
-            Breaks::None => ("none", "-".to_owned()),
-            Breaks::FullFlushes(at) => ("full", format!("{at:?}")),
-            Breaks::BlockEnds(at) => ("block", format!("{at:?}")),
-        };
-        let mut entry = item.entry.clone();
-        // an entry with a residual has the model the residual starts from
-        let model = plan.residual.get(&i).map(|residual| &residual.0).or_else(|| plan.models.get(&i));
-        entry.policy = Policy {
-            use_data_descriptor: entry.policy.use_data_descriptor,
-            dd_has_signature: entry.policy.dd_has_signature,
-            breaks,
-            preflate: plan.corrections.get(&i).cloned(),
-            profile: name.filter(|n| *n != plan.profile).map(ToOwned::to_owned),
-            deflate: model.map(Model::params_text),
-            events: model.map(Model::events_text).unwrap_or_default(),
-            residual: plan.residual.contains_key(&i),
-            part: item.part,
-            opaque: item.opaque.is_some(),
-        };
-        debug!(
-            "entry {}: method={} dir={} comp={} uncomp={} profile={} breaks={kind}:{offsets}",
-            text::quoted(&item.name),
-            item.method,
-            item.is_dir,
-            item.comp.len(),
-            item.unpacked,
-            name.unwrap_or("-")
-        );
-        out.push(entry);
-    }
-    out
+/// One line in the log for an entry and what was decided about it.
+fn log_entry(item: &Item) {
+    let entry = &item.entry;
+    let recipe = match &entry.recipe {
+        Recipe::Profile { own, breaks } => {
+            let offsets = match breaks {
+                Breaks::None => "none".to_owned(),
+                Breaks::FullFlushes(at) => format!("full:{at:?}"),
+                Breaks::BlockEnds(at) => format!("block:{at:?}"),
+            };
+            format!("profile={} breaks={offsets}", own.map_or("-".to_owned(), |profile| profile.to_string()))
+        }
+        Recipe::Model { model, residual } => format!("deflate={} residual={residual}", model.settings),
+        Recipe::Preflate(corrections) => format!("preflate={} bytes", corrections.len()),
+        Recipe::Opaque => "opaque".to_owned(),
+    };
+    debug!(
+        "entry {}: method={} dir={} comp={} uncomp={} {recipe}",
+        text::quoted(&entry.name),
+        entry.lfh.method,
+        entry.is_dir,
+        item.comp.len(),
+        item.unpacked
+    );
 }

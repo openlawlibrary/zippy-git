@@ -4,29 +4,30 @@
 //!
 //! The bytes a `Deflater` writes do not depend on how its input is cut into
 //! pieces. Only at level 0 do they depend on the size of the output buffers;
-//! `Sched` fixes those sizes.
+//! `BufferSizes` fixes those sizes.
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void};
 use std::mem::{self, MaybeUninit};
 use std::ptr;
 use std::rc::Rc;
 
+use crate::compression::settings::{Engine, FlushMode, Settings};
 use crate::limits;
 use crate::num::{to_i32, to_u32, to_u64, to_usize};
 use crate::util::{Error, Result};
 
-/// Flush mode: take the input, write output only as blocks fill up.
-pub const Z_NO_FLUSH: i32 = 0;
-/// Flush mode: write everything out, then an empty block of fixed codes.
-pub const Z_PARTIAL_FLUSH: i32 = 1;
-/// Flush mode: write everything out, then an empty stored block (00 00 ff ff).
-pub const Z_SYNC_FLUSH: i32 = 2;
-/// Flush mode: like `Z_SYNC_FLUSH`, and later data does not refer back past it.
-pub const Z_FULL_FLUSH: i32 = 3;
-/// Flush mode: write everything out and end the stream.
-pub const Z_FINISH: i32 = 4;
-/// For deflate: end the block, add nothing. For inflate: stop at each block end.
-pub const Z_BLOCK: i32 = 5;
+/// Take the input, write output only as blocks fill up.
+const Z_NO_FLUSH: c_int = 0;
+/// `FlushMode::Partial`.
+const Z_PARTIAL_FLUSH: c_int = 1;
+/// `FlushMode::Sync`.
+const Z_SYNC_FLUSH: c_int = 2;
+/// `FlushMode::Full`.
+const Z_FULL_FLUSH: c_int = 3;
+/// Write everything out and end the stream.
+const Z_FINISH: c_int = 4;
+/// For deflate `FlushMode::Block`; for inflate: stop at each block end.
+const Z_BLOCK: c_int = 5;
 
 /// Return code: the call did what was asked and the stream goes on.
 const Z_OK: c_int = 0;
@@ -167,16 +168,7 @@ pub fn zlib_ng_version() -> String {
 
 /// A zlib or zlib-ng return code: anything but `Z_OK` is an error.
 fn check(rc: c_int, what: &str) -> Result<()> {
-    if rc == Z_OK { Ok(()) } else { Err(Error(format!("{what} failed: {rc}"))) }
-}
-
-/// The library that compresses. The two write different bytes for the same settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Engine {
-    /// zlib (libz-sys).
-    Zlib,
-    /// zlib-ng 2.2 (as in Python's `zlib_ng` module).
-    Ng,
+    if rc == Z_OK { Ok(()) } else { Err(Error::new(format!("{what} failed: {rc}"))) }
 }
 
 /// The state of a compressor of either library, set up without error. In a
@@ -196,14 +188,14 @@ pub struct Deflater {
     /// The end of the stream was written; nothing may follow.
     finished: bool,
     /// The sizes of the output buffers.
-    sched: Sched,
+    sizes: BufferSizes,
 }
 
 /// How big an output buffer each `deflate()` call gets within one
 /// `compress()/flush()`. Level 0 (`deflate_stored`) sizes its blocks by the
 /// output space, so these sizes are part of what a pointer means.
 #[derive(Clone, Copy)]
-enum Sched {
+enum BufferSizes {
     /// `CPython` 3.12's zlib module: blocks of 32K, 64K, 256K, 1M, ...
     CPython,
     /// Python's `zlib_ng` module: starts at 16K and doubles its buffer.
@@ -235,14 +227,14 @@ const CPYTHON_BLOCKS: [usize; 16] = [
 /// The size of every block after `CPYTHON_BLOCKS`.
 const CPYTHON_LAST_BLOCK: usize = 256 << 20;
 
-impl Sched {
+impl BufferSizes {
     /// `avail_out` for the `i`-th `deflate()` call of one `compress()/flush()`.
     fn size(self, i: usize) -> usize {
         match self {
-            Sched::CPython => CPYTHON_BLOCKS.get(i).copied().unwrap_or(CPYTHON_LAST_BLOCK),
+            BufferSizes::CPython => CPYTHON_BLOCKS.get(i).copied().unwrap_or(CPYTHON_LAST_BLOCK),
             // 16K, then the buffer doubles: 16K more, 32K, 64K, ...
-            Sched::Doubling => (16_usize << 10) << i.saturating_sub(1).min(14),
-            Sched::Fixed64K => 64 << 10,
+            BufferSizes::Doubling => (16_usize << 10) << i.saturating_sub(1).min(14),
+            BufferSizes::Fixed64K => 64 << 10,
         }
     }
 }
@@ -255,8 +247,9 @@ unsafe impl Send for Deflater {}
 
 impl Deflater {
     /// A compressor with these settings; an error when the library has no such settings.
-    pub fn new(engine: Engine, level: i32, wbits: i32, memlevel: i32, strategy: i32) -> Result<Deflater> {
-        let (stream, sched) = match engine {
+    pub fn new(settings: &Settings) -> Result<Deflater> {
+        let Settings { engine, level, memlevel, wbits, strategy } = *settings;
+        let (stream, sizes) = match engine {
             Engine::Zlib => {
                 let mut fresh = Box::<ZStream>::default();
                 let size = to_i32(mem::size_of::<ZStream>());
@@ -267,7 +260,7 @@ impl Deflater {
                     deflateInit2_(&raw mut *fresh, level, Z_DEFLATED, -wbits, memlevel, strategy, zlibVersion(), size)
                 };
                 check(rc, "deflateInit2")?;
-                (Stream::Zlib(fresh), Sched::CPython)
+                (Stream::Zlib(fresh), BufferSizes::CPython)
             }
             Engine::Ng => {
                 let mut fresh = Box::<ZngStream>::default();
@@ -275,23 +268,23 @@ impl Deflater {
                 // settings checked by the library, nothing left behind on an error.
                 let rc = unsafe { zng_deflateInit2(&raw mut *fresh, level, Z_DEFLATED, -wbits, memlevel, strategy) };
                 check(rc, "zng_deflateInit2")?;
-                (Stream::Ng(fresh), Sched::Doubling)
+                (Stream::Ng(fresh), BufferSizes::Doubling)
             }
         };
-        Ok(Deflater { stream, finished: false, sched })
+        Ok(Deflater { stream, finished: false, sizes })
     }
 
     /// deflateTune (zlib only): the msword profile.
-    pub fn tune(&mut self, good: i32, lazy: i32, nice: i32, chain: i32) -> Result<()> {
+    pub fn tune(&mut self, [good, lazy, nice, chain]: [i32; 4]) -> Result<()> {
         match &mut self.stream {
             Stream::Zlib(zlib) => {
-                self.sched = Sched::Fixed64K;
+                self.sizes = BufferSizes::Fixed64K;
                 // SAFETY: a `Stream` was set up without error. deflateTune only stores the
                 // four numbers; they limit how long deflate searches, not where.
                 let rc = unsafe { deflateTune(&raw mut **zlib, good, lazy, nice, chain) };
                 check(rc, "deflateTune")
             }
-            Stream::Ng(_) => Err(Error("deflateTune is not used with zlib-ng".into())),
+            Stream::Ng(_) => Err(Error::new("deflateTune is not used with zlib-ng".into())),
         }
     }
 
@@ -359,12 +352,12 @@ impl Deflater {
     /// buffer was not filled (`Z_FINISH`: until the stream ends).
     fn run(&mut self, input: &[u8], flush: i32, out: &mut Vec<u8>) -> Result<()> {
         if self.finished {
-            return Err(Error("compressor already finished".into()));
+            return Err(Error::new("compressor already finished".into()));
         }
         self.set_in(input);
         let mut call = 0_usize;
         loop {
-            let want = self.sched.size(call);
+            let want = self.sizes.size(call);
             call += 1;
             out.reserve(want);
             let len = out.len();
@@ -398,15 +391,26 @@ impl Deflater {
         self.run(input, Z_NO_FLUSH, out)
     }
 
-    /// One flush (`Z_PARTIAL/SYNC/FULL_FLUSH`, `Z_BLOCK` or `Z_FINISH`), appended to `out`.
-    pub fn flush(&mut self, mode: i32, out: &mut Vec<u8>) -> Result<()> {
-        self.run(&[], mode, out)
+    /// One flush; what it writes is appended to `out`.
+    pub fn flush(&mut self, mode: FlushMode, out: &mut Vec<u8>) -> Result<()> {
+        let flush = match mode {
+            FlushMode::Block => Z_BLOCK,
+            FlushMode::Partial => Z_PARTIAL_FLUSH,
+            FlushMode::Sync => Z_SYNC_FLUSH,
+            FlushMode::Full => Z_FULL_FLUSH,
+        };
+        self.run(&[], flush, out)
+    }
+
+    /// End the stream; the rest of it is appended to `out`.
+    pub fn finish(&mut self, out: &mut Vec<u8>) -> Result<()> {
+        self.run(&[], Z_FINISH, out)
     }
 
     /// deflateCopy: an independent compressor in the same state.
     pub fn try_clone(&self) -> Result<Deflater> {
         if self.finished {
-            return Err(Error("cannot copy a finished compressor".into()));
+            return Err(Error::new("cannot copy a finished compressor".into()));
         }
         let stream = match &self.stream {
             Stream::Zlib(zlib) => {
@@ -429,7 +433,7 @@ impl Deflater {
                 Stream::Ng(twin)
             }
         };
-        Ok(Deflater { stream, finished: false, sched: self.sched })
+        Ok(Deflater { stream, finished: false, sizes: self.sizes })
     }
 }
 
@@ -546,13 +550,13 @@ pub fn inflate_raw(comp: &[u8], size_hint: usize, limit: usize) -> Result<(Vec<u
         }
         (_, left) = left.split_at(take - to_usize(inflater.0.avail_in));
         if out.len() > limit {
-            return Err(Error("it unpacks to far more than its header declares".into()));
+            return Err(Error::new("it unpacks to far more than its header declares".into()));
         }
         match rc {
             Z_STREAM_END => return Ok((out, true)),
             Z_BUF_ERROR => return Ok((out, false)), // input ran out before the end
             Z_OK => {}
-            _ => return Err(Error(format!("Error {rc} while decompressing data: {}", message(inflater.0.msg)))),
+            _ => return Err(Error::new(format!("Error {rc} while decompressing data: {}", message(inflater.0.msg)))),
         }
         if left.is_empty() && unused != 0 {
             return Ok((out, false));
@@ -636,7 +640,7 @@ impl BlockInflater {
                 break Ok(());
             }
             if rc != Z_OK {
-                break Err(Error(format!("inflate failed: {rc}")));
+                break Err(Error::new(format!("inflate failed: {rc}")));
             }
             if self.inflater.at_block_end() {
                 ends.push(to_u64(self.inflater.0.total_out));
@@ -659,7 +663,7 @@ pub fn scan_boundaries(comp: &[u8], unpacked: u64) -> Result<Vec<u64>> {
     }
     // zlib's counters here are 32 bits
     if unpacked > to_u64(max_inflated(comp.len())).min(u64::from(u32::MAX)) || comp.len() > to_usize(u32::MAX) {
-        return Err(Error("the declared size is more than the stream can unpack to".into()));
+        return Err(Error::new("the declared size is more than the stream can unpack to".into()));
     }
     let mut dst = vec![0_u8; to_usize(unpacked)];
     let mut inflater = Inflater::new()?;
@@ -677,10 +681,10 @@ pub fn scan_boundaries(comp: &[u8], unpacked: u64) -> Result<Vec<u64>> {
             return Ok(offs);
         }
         if rc != Z_OK {
-            return Err(Error(format!("inflate failed: {rc}")));
+            return Err(Error::new(format!("inflate failed: {rc}")));
         }
         if offs.len() >= limits::MAX_SCAN_POINTS {
-            return Err(Error("the stream has more blocks than a fit follows".into()));
+            return Err(Error::new("the stream has more blocks than a fit follows".into()));
         }
         offs.push(to_u64(inflater.0.total_out));
     }

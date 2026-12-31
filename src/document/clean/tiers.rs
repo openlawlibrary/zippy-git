@@ -4,9 +4,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::compression::deduce::{self, Model, Params};
-use crate::compression::zlib::Engine;
-use crate::compression::{patch, preflate};
+use crate::compression::settings::{Engine, Model, Settings};
+use crate::compression::{deduce, patch, preflate};
 use crate::document::clean::archive::Item;
 use crate::limits;
 use crate::num::to_u64;
@@ -18,8 +17,13 @@ fn chosen<'items, 'doc>(items: &'items [Item<'doc>], wanted: &BTreeSet<usize>) -
     items.iter().enumerate().filter(|(i, _)| wanted.contains(i)).collect()
 }
 
-/// Corrections per entry, entries it failed on and why.
-type Corrections = (BTreeMap<usize, Vec<u8>>, Vec<(usize, String)>);
+/// What preflate-rs made of the entries, by entry number.
+pub struct Corrections {
+    /// the corrections
+    pub corrections: BTreeMap<usize, Vec<u8>>,
+    /// the entries it failed on, and why
+    pub failed: Vec<(usize, String)>,
+}
 
 /// The preflate tier for these deflated entries.
 pub fn preflate_corrections(items: &[Item], deflated: &BTreeSet<usize>) -> Corrections {
@@ -34,7 +38,7 @@ pub fn preflate_corrections(items: &[Item], deflated: &BTreeSet<usize>) -> Corre
                 corrections.insert(i, bytes);
             }
             Err(why) => {
-                warning!("preflate cannot model {}: {}", item.name, why);
+                warning!("preflate cannot model {}: {}", item.entry.name, why);
                 failed.push((i, format!("preflate cannot model it: {why}")));
             }
         }
@@ -46,11 +50,16 @@ pub fn preflate_corrections(items: &[Item], deflated: &BTreeSet<usize>) -> Corre
         deflated.len(),
         corrections.values().map(Vec::len).sum::<usize>()
     );
-    (corrections, failed)
+    Corrections { corrections, failed }
 }
 
-/// The exact model per entry, and the closest ones for the entries without.
-type Deductions = (BTreeMap<usize, Model>, HashMap<usize, Vec<Model>>);
+/// What the compressor search found, by entry number.
+pub struct Deductions {
+    /// the compressor that reproduces the entry
+    pub exact: BTreeMap<usize, Model>,
+    /// the closest ones for the entries without
+    pub nearest: HashMap<usize, Vec<Model>>,
+}
 
 /// deduce for the entries no profile reproduces, largest first, hints first.
 pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deductions> {
@@ -65,7 +74,7 @@ pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deduction
         if size > left {
             info!(
                 "{} is not searched for its compressor: the document's parts are past {} MiB",
-                item.name,
+                item.entry.name,
                 limits::max_search() >> 20
             );
             continue;
@@ -73,28 +82,35 @@ pub fn deduce_models(items: &[Item], todo: &BTreeSet<usize>) -> Result<Deduction
         left -= size;
         let deduced = deduce::deduce(item.raw(), item.comp, &hints)?;
         if let Some(model) = deduced.model {
-            let bare = Model::bare(model.params);
+            let bare = Model::bare(model.settings);
             if hints.len() < limits::MAX_HINTS && !hints.contains(&bare) {
                 hints.push(bare);
             }
             info!(
                 "Deduced {}: deflate={} events={} ({} tried)",
-                item.name,
-                model.params_text(),
+                item.entry.name,
+                model.settings,
                 if model.events.is_empty() { "-".to_owned() } else { model.events_text() },
                 deduced.tried
             );
             found.insert(i, model);
         } else {
-            info!("No compressor model reproduces {} ({} tried)", item.name, deduced.tried);
+            info!("No compressor model reproduces {} ({} tried)", item.entry.name, deduced.tried);
             closest.insert(i, deduced.nearest);
         }
     }
-    Ok((found, closest))
+    Ok(Deductions { exact: found, nearest: closest })
 }
 
-/// Closest model, the patch from its output, and why the entry needs one.
-pub type Residual = (Model, Vec<u8>, String);
+/// What is stored for an entry that no compressor reproduces.
+pub struct Residual {
+    /// the closest compressor
+    pub model: Model,
+    /// the patch from what it writes to the entry's data
+    pub patch: Vec<u8>,
+    /// why the entry needs one
+    pub why: String,
+}
 
 /// The last tier: for each entry in `todo` the closest compressor and a patch
 /// from what it writes to the entry's real data, tried out before it is used.
@@ -103,21 +119,21 @@ pub type Residual = (Model, Vec<u8>, String);
 pub fn residuals(
     items: &[Item],
     todo: &[(usize, String)],
-    models: &HashMap<usize, Vec<Model>>,
+    nearest: &HashMap<usize, Vec<Model>>,
 ) -> Result<BTreeMap<usize, Residual>> {
     let mut out = BTreeMap::new();
     for (number, why) in todo {
         let i = *number;
         let item = &items[i];
         let (data, comp) = (item.raw(), item.comp);
-        let default = [Model::bare(Params { engine: Engine::Zlib, level: 6, memlevel: 8, wbits: 15, strategy: 0 })];
-        let near = models.get(&i).filter(|list| !list.is_empty()).map_or(&default[..], Vec::as_slice);
+        let default = [Model::bare(Settings { engine: Engine::Zlib, level: 6, memlevel: 8, wbits: 15, strategy: 0 })];
+        let near = nearest.get(&i).filter(|list| !list.is_empty()).map_or(&default[..], Vec::as_slice);
         let (model, patch) = deduce::best_residual(data, comp, near)?.expect("at least one model is tried");
         let have = deduce::compress(data, &model)?;
         if patch::apply_patch(&have, &patch)? != comp {
-            return Err(Error(format!("residual for {} does not rebuild it", item.name)));
+            return Err(Error::new(format!("residual for {} does not rebuild it", item.entry.name)));
         }
-        out.insert(i, (model, patch, why.clone()));
+        out.insert(i, Residual { model, patch, why: why.clone() });
     }
     Ok(out)
 }

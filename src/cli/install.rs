@@ -34,7 +34,7 @@ fn on_path(name: &str) -> bool {
 pub fn install(local: bool, force: bool) -> Result<i32> {
     let repo = repo_dir();
     if local && repo.is_none() {
-        return Err(Error("--local: not inside a git repository".into()));
+        return Err(Error::new("--local: not inside a git repository".into()));
     }
     let scope = if local { "--local" } else { "--global" };
     for (key, value) in [
@@ -44,7 +44,7 @@ pub fn install(local: bool, force: bool) -> Result<i32> {
         ("filter.zippy.required", "true".to_owned()),
     ] {
         if !git::run(&["config", scope, key, &value], None).0 {
-            return Err(Error(format!("git config {scope} {key} failed; nothing more was changed")));
+            return Err(Error::new(format!("git config {scope} {key} failed; nothing more was changed")));
         }
     }
     git::run(&["config", scope, "--unset", "zippy.python"], None);

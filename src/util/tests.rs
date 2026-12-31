@@ -25,7 +25,7 @@ fn a_panic_becomes_an_error() {
 #[test]
 fn errors_of_other_libraries_keep_their_message() {
     let bad = str::from_utf8(b"abc\xff".as_slice()).unwrap_err();
-    assert_eq!(Error::from(bad).0, bad.to_string());
-    assert_eq!(Error::from(io::Error::other("disk")).0, "disk");
-    assert_eq!(Error::from(git2::Error::from_str("git")).0, "git");
+    assert_eq!(Error::from(bad).message, bad.to_string());
+    assert_eq!(Error::from(io::Error::other("disk")).message, "disk");
+    assert_eq!(Error::from(git2::Error::from_str("git")).message, "git");
 }

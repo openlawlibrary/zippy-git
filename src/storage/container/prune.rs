@@ -10,11 +10,20 @@ use crate::storage::container::scan::{BlobKind, blob_kind};
 use crate::storage::container::sync::named_trees;
 use crate::util::Result;
 
+/// What `prune` did, in numbers of parts trees.
+#[derive(Default)]
+pub struct Pruned {
+    /// those that stay
+    pub kept: usize,
+    /// those that went
+    pub dropped: usize,
+}
+
 /// Drop from refs/zippy/local the trees nothing names any more.
-pub fn prune(repo: &Repository) -> Result<(usize, usize)> {
-    let pending: BTreeSet<String> = local_trees(repo)?.into_iter().collect();
+pub fn prune(repo: &Repository) -> Result<Pruned> {
+    let pending: BTreeSet<Oid> = local_trees(repo).into_iter().collect();
     if pending.is_empty() {
-        return Ok((0, 0));
+        return Ok(Pruned::default());
     }
     let mut tips: BTreeSet<Oid> = BTreeSet::new();
     let mut names = ref_names(repo)?;
@@ -29,7 +38,7 @@ pub fn prune(repo: &Repository) -> Result<(usize, usize)> {
         }
         tips.extend(logged(repo, repo, &name));
     }
-    let mut in_use: BTreeSet<String> = BTreeSet::new();
+    let mut in_use: BTreeSet<Oid> = BTreeSet::new();
     for worktree in worktree_repos(repo) {
         // other worktrees' HEADs (branches are shared refs, detached HEADs are not)
         if let Ok(commit) = worktree.head().and_then(|reference| reference.peel_to_commit()) {
@@ -46,10 +55,10 @@ pub fn prune(repo: &Repository) -> Result<(usize, usize)> {
         }
     }
     let starts: Vec<Oid> = tips.into_iter().collect();
-    let rest: BTreeSet<String> = pending.difference(&in_use).cloned().collect();
+    let rest: BTreeSet<Oid> = pending.difference(&in_use).copied().collect();
     in_use.extend(named_trees(repo, &starts, &rest)?);
     // A tree that was not in the snapshot came from a commit made meanwhile: keep it.
-    let keep = |oid: &str| in_use.contains(oid) || !pending.contains(oid);
+    let keep = |oid: Oid| in_use.contains(&oid) || !pending.contains(&oid);
     let kept = update_local(repo, &[], Some(&keep), "zippy local: prune")?;
-    Ok((kept, pending.iter().filter(|tree_id| !in_use.contains(*tree_id)).count()))
+    Ok(Pruned { kept, dropped: pending.difference(&in_use).count() })
 }

@@ -5,14 +5,16 @@
 //! sink returns false to stop early (a comparison against the original stops
 //! at the first block that differs).
 
+use std::fmt;
 use std::iter;
 use std::sync::OnceLock;
 
 use crate::compression::breaks::{self, Breaks};
-use crate::compression::zlib::{Deflater, Engine, Z_FINISH, Z_FULL_FLUSH, Z_SYNC_FLUSH};
+use crate::compression::settings::{Engine, FlushMode, Settings, canonical_int};
+use crate::compression::zlib::Deflater;
 use crate::json::{self, Json};
 use crate::num::{to_u64, to_usize};
-use crate::util::{self, Error, Result, common_prefix};
+use crate::util::{Error, Result, common_prefix};
 
 /// Input is fed to compressors in pieces of this size.
 pub const STREAM_CHUNK: usize = 1 << 16;
@@ -33,25 +35,15 @@ pub enum Flush {
 }
 
 /// One compressor: everything that decides the bytes it writes. A profile is
-/// data; `spec()` is its text in a pointer, `name` only a label for
+/// data; `Display` gives its text in a pointer, `name` only a label for
 /// people (profiles.json, logs, `git zippy profiles`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Profile {
     /// From profiles.json; "" for a profile read from a pointer that the
     /// table does not list.
     pub name: &'static str,
-    /// `spec()` of a listed profile; "" otherwise.
-    pub listed_spec: &'static str,
-    /// The library that compresses.
-    pub engine: Engine,
-    /// How hard it searches for repeats: 0 (stores only) to 9.
-    pub level: i32,
-    /// How much it collects before it writes a block: 1 to 9.
-    pub memlevel: i32,
-    /// The window it searches, as a power of two: 9 to 15.
-    pub wbits: i32,
-    /// zlib's number for how it picks repeats and codes: 0 (the default) to 4.
-    pub strategy: i32,
+    /// What its compressor is started with.
+    pub settings: Settings,
     /// The four numbers of deflateTune, which replace those of the level:
     /// `good_length`, `max_lazy`, `nice_length`, `max_chain`.
     pub tune: Option<[i32; 4]>,
@@ -59,46 +51,24 @@ pub struct Profile {
     pub flush: Flush,
 }
 
-impl Profile {
-    /// The profile as pointer text: `zlib-6-8-15-0`, `zlib-6-9-15-0+sync`,
-    /// `zlib-6-7-15-0+tune8.4.258.32+full`, `ng-6-8-15-0`. One text per
-    /// profile: `parse_spec(p.spec()) == p` and the reverse.
-    pub fn spec(&self) -> String {
-        use std::fmt::Write as _;
-        let mut text = format!(
-            "{}-{}-{}-{}-{}",
-            if self.engine == Engine::Zlib { "zlib" } else { "ng" },
-            self.level,
-            self.memlevel,
-            self.wbits,
-            self.strategy
-        );
+/// The profile as pointer text: `zlib-6-8-15-0`, `zlib-6-9-15-0+sync`,
+/// `zlib-6-7-15-0+tune8.4.258.32+full`, `ng-6-8-15-0`. One text per
+/// profile: `parse_spec` of the text gives the profile, and the reverse.
+impl fmt::Display for Profile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.settings.fmt(f)?;
         if let Some([good, lazy, nice, chain]) = self.tune {
-            util::best_effort(write!(text, "+tune{good}.{lazy}.{nice}.{chain}"));
+            write!(f, "+tune{good}.{lazy}.{nice}.{chain}")?;
         }
-        match self.flush {
-            Flush::None => {}
-            Flush::Sync => text.push_str("+sync"),
-            Flush::Full => text.push_str("+full"),
-        }
-        text
+        f.write_str(match self.flush {
+            Flush::None => "",
+            Flush::Sync => "+sync",
+            Flush::Full => "+full",
+        })
     }
 }
 
-/// A number from `lo` to `hi`, written without a sign or leading zeros.
-fn canonical_int(text: &str, lo: i32, hi: i32) -> Option<i32> {
-    if text.is_empty()
-        || text.len() > 5
-        || !text.bytes().all(|byte| byte.is_ascii_digit())
-        || (text.len() > 1 && text.starts_with('0'))
-    {
-        return None;
-    }
-    let n: i32 = text.parse().ok()?;
-    (lo..=hi).contains(&n).then_some(n)
-}
-
-/// A profile from its pointer text. Strict: anything `spec()` would not
+/// A profile from its pointer text. Strict: anything `Display` would not
 /// write is refused, so equal profiles always have equal text. A profile the
 /// table lists comes back with its name.
 pub fn parse_spec(text: &str) -> Option<Profile> {
@@ -109,24 +79,8 @@ pub fn parse_spec(text: &str) -> Option<Profile> {
 /// `parse_spec` without a look at the table: the profile has no name.
 fn parse_spec_unlisted(text: &str) -> Option<Profile> {
     let mut plus = text.split('+');
-    let base: Vec<&str> = plus.next()?.split('-').collect();
-    let &[library, level, memlevel, wbits, strategy] = base.as_slice() else { return None };
-    let engine = match library {
-        "zlib" => Engine::Zlib,
-        "ng" => Engine::Ng,
-        _ => return None,
-    };
-    let mut profile = Profile {
-        name: "",
-        listed_spec: "",
-        engine,
-        level: canonical_int(level, 0, 9)?,
-        memlevel: canonical_int(memlevel, 1, 9)?,
-        wbits: canonical_int(wbits, 9, 15)?,
-        strategy: canonical_int(strategy, 0, 4)?,
-        tune: None,
-        flush: Flush::None,
-    };
+    let settings = Settings::parse(plus.next()?)?;
+    let mut profile = Profile { name: "", settings, tune: None, flush: Flush::None };
     let mut next = plus.next();
     if let Some(numbers) = next.and_then(|extra| extra.strip_prefix("tune")) {
         let tune: Vec<&str> = numbers.split('.').collect();
@@ -155,8 +109,7 @@ fn parse_spec_unlisted(text: &str) -> Option<Profile> {
 
 /// Whether both write the same bytes: everything but the name is equal.
 fn same_compressor(one: &Profile, other: &Profile) -> bool {
-    (one.engine, one.level, one.memlevel, one.wbits, one.strategy, one.tune, one.flush)
-        == (other.engine, other.level, other.memlevel, other.wbits, other.strategy, other.tune, other.flush)
+    (one.settings, one.tune, one.flush) == (other.settings, other.tune, other.flush)
 }
 
 /// The profiles clean tries, built into the binary. Not read from disk at
@@ -166,7 +119,7 @@ const TABLE_JSON: &str = include_str!("profiles.json");
 
 /// The profiles of a profiles.json, or what is wrong with it.
 fn load_table(text: &str) -> Result<Vec<Profile>> {
-    let bad = |what: String| Error(format!("profiles.json: {what}"));
+    let bad = |what: String| Error::new(format!("profiles.json: {what}"));
     let doc = json::parse(text)?;
     let list =
         doc.get("profiles").and_then(|json| json.as_array()).ok_or_else(|| bad("no \"profiles\" list".into()))?;
@@ -224,7 +177,6 @@ fn load_table(text: &str) -> Result<Vec<Profile>> {
             return Err(here(&format!("the same compressor as {}", known.name)));
         }
         profile.name = Box::leak(name.to_owned().into_boxed_str());
-        profile.listed_spec = Box::leak(spec.into_boxed_str());
         out.push(profile);
     }
     if out.is_empty() {
@@ -241,12 +193,15 @@ pub fn table() -> &'static [Profile] {
     TABLE.get_or_init(|| load_table(TABLE_JSON).expect("the built-in table is valid"))
 }
 
-/// How a stream ends that was flushed (`Z_SYNC_FLUSH`) right before `Z_FINISH`.
+/// How a stream ends that had a sync flush right before its end.
 pub const SYNC_TAIL: &[u8] = b"\x00\x00\xff\xff\x03\x00";
 
 /// Profiles the break fitter may pair with `Breaks::BlockEnds`: plain zlib only.
 pub fn fittable(profile: &Profile) -> bool {
-    profile.engine == Engine::Zlib && profile.flush == Flush::None && profile.tune.is_none() && profile.wbits == 15
+    profile.settings.engine == Engine::Zlib
+        && profile.settings.wbits == 15
+        && profile.flush == Flush::None
+        && profile.tune.is_none()
 }
 
 /// What the flushes in an original stream look like.
@@ -271,7 +226,7 @@ pub fn accepts(profile: &Profile, shape: Shape) -> bool {
 
 /// The profile for people: its spec, and its name if it has one.
 pub fn describe(profile: &Profile) -> String {
-    if profile.name.is_empty() { profile.spec() } else { format!("{} ({})", profile.spec(), profile.name) }
+    if profile.name.is_empty() { profile.to_string() } else { format!("{profile} ({})", profile.name) }
 }
 
 // --- generators -------------------------------------------------------------------
@@ -293,18 +248,24 @@ impl Emit<'_, '_> {
         Ok(self.buf.is_empty() || (self.sink)(&self.buf))
     }
     /// Flush the compressor.
-    fn flush(&mut self, co: &mut Deflater, mode: i32) -> Result<bool> {
+    fn flush(&mut self, co: &mut Deflater, mode: FlushMode) -> Result<bool> {
         self.buf.clear();
         co.flush(mode, &mut self.buf)?;
+        Ok(self.buf.is_empty() || (self.sink)(&self.buf))
+    }
+    /// End the stream.
+    fn finish(&mut self, co: &mut Deflater) -> Result<bool> {
+        self.buf.clear();
+        co.finish(&mut self.buf)?;
         Ok(self.buf.is_empty() || (self.sink)(&self.buf))
     }
 }
 
 /// A fresh compressor with the profile's settings.
 fn deflater(profile: &Profile) -> Result<Deflater> {
-    let mut co = Deflater::new(profile.engine, profile.level, profile.wbits, profile.memlevel, profile.strategy)?;
-    if let Some([good, lazy, nice, chain]) = profile.tune {
-        co.tune(good, lazy, nice, chain)?;
+    let mut co = Deflater::new(&profile.settings)?;
+    if let Some(tune) = profile.tune {
+        co.tune(tune)?;
     }
     Ok(co)
 }
@@ -318,14 +279,14 @@ fn plain(data: &[u8], profile: &Profile, mut sink: Sink) -> Result<bool> {
             return Ok(false);
         }
     }
-    if profile.flush == Flush::Sync && !emit.flush(&mut co, Z_SYNC_FLUSH)? {
+    if profile.flush == Flush::Sync && !emit.flush(&mut co, FlushMode::Sync)? {
         return Ok(false);
     }
-    emit.flush(&mut co, Z_FINISH)
+    emit.finish(&mut co)
 }
 
 /// `Flush::Full` (Word: memLevel 7, deflateTune(8, 4, 258, 32)): a full flush
-/// after every piece the part was handed over in, then `Z_FINISH`.
+/// after every piece the part was handed over in, then the end.
 fn stream_full_flushes(data: &[u8], profile: &Profile, flush_offsets: &[u64], mut sink: Sink) -> Result<bool> {
     let mut co = deflater(profile)?;
     let mut emit = Emit { sink: &mut sink, buf: Vec::with_capacity(STREAM_CHUNK) };
@@ -340,12 +301,12 @@ fn stream_full_flushes(data: &[u8], profile: &Profile, flush_offsets: &[u64], mu
                 return Ok(false);
             }
         }
-        if !emit.flush(&mut co, Z_FULL_FLUSH)? {
+        if !emit.flush(&mut co, FlushMode::Full)? {
             return Ok(false);
         }
         prev = bound;
     }
-    emit.flush(&mut co, Z_FINISH)
+    emit.finish(&mut co)
 }
 
 /// Raw deflate for one entry under `profile`, replaying `breaks`. False when
@@ -355,20 +316,18 @@ pub fn stream_entry(data: &[u8], profile: &Profile, breaks: &Breaks, sink: Sink)
         return stream_full_flushes(data, profile, if let Breaks::FullFlushes(at) = breaks { at } else { &[] }, sink);
     }
     if matches!(breaks, Breaks::FullFlushes(_)) {
-        return Err(Error(format!("profile {} has no full flushes to replay", describe(profile))));
+        return Err(Error::new(format!("profile {} has no full flushes to replay", describe(profile))));
     }
     if fittable(profile) {
         return breaks::stream_with_breaks(
             data,
             if let Breaks::BlockEnds(at) = breaks { at } else { &[] },
-            profile.level,
-            profile.memlevel,
-            profile.strategy,
+            &profile.settings,
             sink,
         );
     }
     if *breaks != Breaks::None {
-        return Err(Error(format!("profile {} cannot replay block breaks", describe(profile))));
+        return Err(Error::new(format!("profile {} cannot replay block breaks", describe(profile))));
     }
     plain(data, profile, sink)
 }

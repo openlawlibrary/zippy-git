@@ -29,7 +29,7 @@ const MAX_BLOCKS: usize = 1 << 16;
 
 /// The corrections for one raw deflate stream, or why there are none.
 fn split_one(comp: &[u8]) -> result::Result<Vec<u8>, String> {
-    if zlib::more_blocks_than(comp, MAX_BLOCKS).map_err(|err| err.0)? {
+    if zlib::more_blocks_than(comp, MAX_BLOCKS).map_err(|err| err.message)? {
         return Err(format!("the stream has more than {MAX_BLOCKS} blocks"));
     }
     let (res, _plain) = preflate_rs::preflate_whole_deflate_stream(comp, &CONFIG)
@@ -89,7 +89,7 @@ pub fn helper_main(cap: usize) -> i32 {
         input.split_first_chunk::<8>().and_then(|(n, rest)| rest.split_at_checked(to_usize(u64::from_le_bytes(*n))));
     let Some((plain, corrections)) = split else { return 2 };
     memory::cap_allocations(cap.saturating_add(input.capacity()));
-    match util::guard(|| recreate_one(plain, corrections).map_err(util::Error)) {
+    match util::guard(|| recreate_one(plain, corrections).map_err(util::Error::new)) {
         Ok(out) => {
             let mut stdout = io::stdout().lock();
             i32::from(stdout.write_all(&out).and_then(|()| stdout.flush()).is_err())
@@ -156,7 +156,7 @@ pub fn recreate(pairs: &[(&[u8], &[u8])]) -> Result<Vec<Vec<u8>>> {
         }
     })
     .into_iter()
-    .map(|result| result.map_err(Error))
+    .map(|result| result.map_err(Error::new))
     .collect()
 }
 

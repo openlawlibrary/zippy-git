@@ -34,7 +34,7 @@ fn damaged_patches_are_errors() {
         (b"ZR1\x0a", "past the model's output"),
         (b"ZR1\x04", "whole model output"),
     ] {
-        assert!(apply_patch(b"have", bad).unwrap_err().0.contains(why), "{bad:02x?}");
+        assert!(apply_patch(b"have", bad).unwrap_err().message.contains(why), "{bad:02x?}");
     }
 }
 

@@ -11,16 +11,17 @@ mod tree;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Mutex;
-use std::{env, mem, result, str};
+use std::{env, result, str};
 
 use git2::{ObjectType, Oid, Repository};
 
-use crate::document::clean::plan::{Plan, PointerPlan, plan_document, pointer_entries};
+use crate::document::clean::plan::{Plan, UnpackedPlan, plan_document};
 use crate::document::clean::tree::{split_matches, write_tree};
-use crate::document::{pointer, smudge, verified, ziplayout};
+use crate::document::{part_paths, smudge, verified};
 use crate::limits;
-use crate::storage::{container, lfs};
+use crate::pointer::{self, Pointer, Recipe};
+use crate::storage::container::{self, Fetching, StagedVersion};
+use crate::storage::lfs;
 use crate::text;
 use crate::util::{self, Error, Result, sha256_hex};
 use crate::{info, warning};
@@ -28,98 +29,169 @@ use crate::{info, warning};
 /// Set to anything: clean every document in full, even one the index already has.
 pub const FULL_CLEAN_ENV: &str = "ZIPPY_FULL_CLEAN";
 
-/// The document's parts as a git tree and its pointer. On an error the caller
-/// stores the document whole.
-pub fn store_document(
-    repo: &Repository,
-    buf: &[u8],
-    doc_hash: &str,
-    lfs_exts: &BTreeSet<String>,
-    display: &str,
-) -> Result<(Oid, String)> {
-    match plan_document(buf)? {
-        Plan::Original { reason, mut parts, dirs } => {
-            warning!("{display}: stored whole: {reason}");
-            eprintln!(
-                "[zippy] {}: stored whole, not unpacked for rebuilding, because {}",
-                text::one_line(display),
-                text::one_line(&reason)
-            );
-            parts.push((ziplayout::ORIGINAL.to_owned(), Cow::Borrowed(buf)));
-            let tree = write_tree(repo, parts, &dirs, lfs_exts)?;
-            let text = pointer::write(&tree.to_string(), doc_hash, pointer::ORIGINAL_PROFILE, &[], None, b"", false)?;
-            Ok((tree, text))
-        }
-        Plan::Pointer(plan) => store_unpacked(repo, &plan, doc_hash, lfs_exts, display),
-    }
+/// What git gets for a document that was unpacked: its parts tree and its pointer.
+struct Stored {
+    /// the tree with the parts
+    tree: Oid,
+    /// the text of the pointer
+    text: String,
 }
 
-/// The parts tree and the pointer of a document that can be rebuilt from its parts.
-#[expect(clippy::indexing_slicing, reason = "The plan's entry numbers were counted from its items")]
-fn store_unpacked(
-    repo: &Repository,
-    plan: &PointerPlan,
-    doc_hash: &str,
-    lfs_exts: &BTreeSet<String>,
-    display: &str,
-) -> Result<(Oid, String)> {
-    let items = &plan.items;
-    let mut files: Vec<(String, Cow<[u8]>)> =
-        plan.parts.iter().map(|(path, n)| (path.clone(), Cow::Borrowed(items[*n].raw()))).collect();
-    for (&i, (_, patch, _)) in &plan.residual {
-        files.push((ziplayout::residual_path(i, &items[i].name, items[i].part), Cow::Borrowed(&**patch)));
+/// One document on its way into the repository.
+struct Cleaner<'doc> {
+    /// where its parts go
+    repo: &'doc Repository,
+    /// its path, for messages
+    path: &'doc str,
+    /// its content
+    document: &'doc [u8],
+    /// the SHA-256 of that
+    hash: &'doc str,
+    /// the extensions of the parts that go to LFS
+    lfs_exts: &'doc BTreeSet<String>,
+}
+
+impl Cleaner<'_> {
+    /// Stores the document: unpacked and proven to rebuild, or whole.
+    fn store(&self) -> Result<Stored> {
+        // Whatever goes wrong while describing the document (a zip nobody
+        // foresaw, a bug), it is still stored: whole, and said so.
+        let described = util::guard(|| {
+            util::debug_fail("panic-clean")?;
+            let stored = self.describe()?;
+            // A pointer this large is not read back as one (the hooks would skip
+            // it and its parts would never be published): entries with huge
+            // extra fields or comments. The document is stored whole instead.
+            if stored.text.len() > limits::MAX_POINTER_BYTES {
+                let why = format!("its pointer would be larger than {} bytes", limits::MAX_POINTER_BYTES);
+                return self.store_whole(&why);
+            }
+            self.checked(stored)
+        });
+        described.or_else(|err| self.store_whole(&format!("it could not be unpacked for rebuilding ({err})")))
     }
-    let mut opaque = 0;
-    let mut reasons: BTreeSet<String> = BTreeSet::new();
-    for (i, item) in items.iter().enumerate() {
-        if let Some(why) = &item.opaque {
-            files.push((ziplayout::opaque_path(i), Cow::Borrowed(item.comp)));
-            reasons.insert(format!("{}: {why}", item.name));
-            opaque += 1;
+
+    /// The document's parts as a git tree and its pointer.
+    fn describe(&self) -> Result<Stored> {
+        match plan_document(self.document)? {
+            Plan::Whole(reason) => {
+                warning!("{}: stored whole: {reason}", self.path);
+                eprintln!(
+                    "[zippy] {}: stored whole, not unpacked for rebuilding, because {}",
+                    text::one_line(self.path),
+                    text::one_line(&reason)
+                );
+                self.write_original()
+            }
+            Plan::Unpacked(plan) => self.store_unpacked(&plan),
         }
     }
-    if opaque > 0 {
-        warning!(
-            "{display}: {} part(s) kept as stored, they cannot be unpacked: {}",
-            opaque,
-            reasons.into_iter().collect::<Vec<_>>().join("; ")
+
+    /// The document as one blob, and a pointer that says so.
+    fn write_original(&self) -> Result<Stored> {
+        let files = vec![(part_paths::ORIGINAL.to_owned(), Cow::Borrowed(self.document))];
+        let tree = write_tree(self.repo, files, &[], self.lfs_exts)?;
+        Ok(Stored { tree, text: pointer::write(&Pointer::original(tree, self.hash.to_owned()))? })
+    }
+
+    /// The parts tree and the pointer of a document that can be rebuilt from its parts.
+    #[expect(clippy::indexing_slicing, reason = "The plan's entry numbers were counted from its items")]
+    fn store_unpacked(&self, plan: &UnpackedPlan) -> Result<Stored> {
+        let items = &plan.items;
+        let mut files: Vec<(String, Cow<[u8]>)> =
+            plan.parts.iter().map(|(path, n)| (path.clone(), Cow::Borrowed(items[*n].raw()))).collect();
+        for (&i, residual) in &plan.residuals {
+            files.push((part_paths::residual_path(i, &items[i].entry), Cow::Borrowed(&*residual.patch)));
+        }
+        let mut opaque = 0;
+        let mut reasons: BTreeSet<String> = BTreeSet::new();
+        for (i, item) in items.iter().enumerate() {
+            if let Some(why) = &item.opaque {
+                files.push((part_paths::opaque_path(i), Cow::Borrowed(item.comp)));
+                reasons.insert(format!("{}: {why}", item.entry.name));
+                opaque += 1;
+            }
+        }
+        if opaque > 0 {
+            warning!(
+                "{}: {opaque} part(s) kept as stored, they cannot be unpacked: {}",
+                self.path,
+                reasons.into_iter().collect::<Vec<_>>().join("; ")
+            );
+        }
+        if let Some(bytes) = &plan.layout {
+            files.push((part_paths::LAYOUT.to_owned(), Cow::Borrowed(&**bytes)));
+        }
+        if !plan.residuals.is_empty() {
+            let size: usize = plan.residuals.values().map(|residual| residual.patch.len()).sum();
+            let comp: usize = plan.residuals.keys().map(|&i| items[i].comp.len()).sum();
+            let causes: BTreeSet<&str> = plan.residuals.values().map(|residual| residual.why.as_str()).collect();
+            warning!(
+                "{}: {} part(s) with a residual ({} of {} compressed bytes): {}",
+                self.path,
+                plan.residuals.len(),
+                thousands(size),
+                thousands(comp),
+                causes.into_iter().collect::<Vec<_>>().join("; ")
+            );
+        }
+        let tree = write_tree(self.repo, files, &plan.dirs, self.lfs_exts)?;
+        let pointer = Pointer {
+            entries: items.iter().map(|item| item.entry.clone()).collect(),
+            profile: plan.profile,
+            fallback: plan.fallback.clone(),
+            archive_comment: plan.comment.to_vec(),
+            layout: plan.layout.is_some(),
+            ..Pointer::original(tree, self.hash.to_owned())
+        };
+        let count = |kind: fn(&Recipe) -> bool| items.iter().filter(|item| kind(&item.entry.recipe)).count();
+        info!(
+            "{} entries, profile {}, {} deduced, {} with preflate data, {} with a residual",
+            items.len(),
+            plan.profile,
+            count(|recipe| matches!(recipe, Recipe::Model { model: _, residual: false })),
+            count(|recipe| matches!(recipe, Recipe::Preflate(_))),
+            plan.residuals.len()
         );
+        Ok(Stored { tree, text: pointer::write(&pointer)? })
     }
-    if let Some(bytes) = &plan.layout {
-        files.push((ziplayout::LAYOUT.to_owned(), Cow::Borrowed(&**bytes)));
+
+    /// The pointer clean is about to hand to git, proven: the document is rebuilt
+    /// from the stored parts tree and the pointer text exactly as a checkout
+    /// would do it, and must come out with the same sha256. A pointer that fails
+    /// is replaced by one that stores the document whole, so no pointer that
+    /// cannot be checked out leaves this function.
+    fn checked(&self, stored: Stored) -> Result<Stored> {
+        match util::debug_fail("rebuild").and_then(|()| self.prove(&stored)) {
+            Ok(()) => Ok(stored),
+            Err(err) => self.store_whole(&format!("its rebuild check failed ({err})")),
+        }
     }
-    if !plan.residual.is_empty() {
-        let size: usize = plan.residual.values().map(|residual| residual.1.len()).sum();
-        let comp: usize = plan.residual.keys().map(|&i| items[i].comp.len()).sum();
-        let causes: BTreeSet<&str> = plan.residual.values().map(|residual| residual.2.as_str()).collect();
-        warning!(
-            "{display}: {} part(s) with a residual ({} of {} compressed bytes): {}",
-            plan.residual.len(),
-            thousands(size),
-            thousands(comp),
-            causes.into_iter().collect::<Vec<_>>().join("; ")
+
+    /// Rebuilds the document from what was stored for it; an error when that is not the same.
+    fn prove(&self, stored: &Stored) -> Result<()> {
+        smudge::rebuild(self.repo, &pointer::parse(&stored.text)?, self.path, Fetching::OncePerProcess)?;
+        verified::add_text(self.repo, stored.text.as_bytes());
+        Ok(())
+    }
+
+    /// The document as one blob (PROFILE original), read back before it is
+    /// trusted. The last resort: costs what plain git would, loses nothing.
+    fn store_whole(&self, why: &str) -> Result<Stored> {
+        let display = self.path;
+        let stored = self.write_original().map_err(|err| {
+            Error::new(format!("{display} could not be stored ({err}); it was to be stored whole, because {why}"))
+        })?;
+        crate::error!("{display}: stored whole: {why}");
+        eprintln!(
+            "[zippy] {}: stored whole, because {}. Please report this document's producer.",
+            text::one_line(display),
+            text::one_line(why)
         );
+        self.prove(&stored)
+            .map_err(|err| Error::new(format!("the stored copy of {display} does not read back: {err}")))?;
+        Ok(stored)
     }
-    let tree = write_tree(repo, files, &plan.dirs, lfs_exts)?;
-    let entries = pointer_entries(plan);
-    info!(
-        "{} entries, profile {}, {} deduced, {} with preflate data, {} with a residual",
-        entries.len(),
-        plan.profile,
-        plan.models.len(),
-        plan.corrections.len(),
-        plan.residual.len()
-    );
-    let text = pointer::write(
-        &tree.to_string(),
-        doc_hash,
-        &plan.profile,
-        &entries,
-        plan.fallback.as_deref(),
-        &plan.comment,
-        plan.layout.is_some(),
-    )?;
-    Ok((tree, text))
 }
 
 /// A number with commas between the thousands, for messages.
@@ -136,7 +208,7 @@ fn thousands(n: usize) -> String {
 }
 
 /// The index's pointer for `path` when it describes exactly these bytes.
-pub fn kept_pointer(repo: &Repository, path: &str, doc_hash: &str, exts: &BTreeSet<String>) -> Option<Vec<u8>> {
+fn kept_pointer(repo: &Repository, path: &str, doc_hash: &str, exts: &BTreeSet<String>) -> Option<Vec<u8>> {
     if env::var_os(FULL_CLEAN_ENV).is_some_and(|value| !value.is_empty()) {
         return None;
     }
@@ -158,8 +230,7 @@ pub fn kept_pointer(repo: &Repository, path: &str, doc_hash: &str, exts: &BTreeS
         if ptr.hash != doc_hash {
             return Ok(None);
         }
-        let Ok(oid) = Oid::from_str(&ptr.tree) else { return Ok(None) };
-        let Ok(tree) = repo.find_tree(oid) else { return Ok(None) };
+        let Ok(tree) = repo.find_tree(ptr.tree) else { return Ok(None) };
         if !split_matches(repo, &tree, exts, "")? {
             return Ok(None);
         }
@@ -171,7 +242,7 @@ pub fn kept_pointer(repo: &Repository, path: &str, doc_hash: &str, exts: &BTreeS
             // guarded: a pointer whose rebuild panics is one that does not rebuild
             let rebuilt = util::guard(|| {
                 util::debug_fail("panic-kept")?;
-                smudge::rebuild(repo, &ptr, path)
+                smudge::rebuild(repo, &ptr, path, Fetching::OncePerProcess)
             });
             if rebuilt.is_err() {
                 warning!(
@@ -218,58 +289,6 @@ fn is_plain_in_index(repo: &Repository, rel_path: &str, data: &[u8]) -> bool {
     same_size && Oid::hash_object(ObjectType::Blob, data).is_ok_and(|oid| oid == entry.id)
 }
 
-/// The pointer clean is about to hand to git, proven: the document is rebuilt
-/// from the stored parts tree and the pointer text exactly as a checkout
-/// would do it, and must come out with the same sha256. A pointer that fails
-/// is replaced by one that stores the document whole, so no pointer that
-/// cannot be checked out leaves this function.
-fn checked(
-    repo: &Repository,
-    document: &[u8],
-    doc_hash: &str,
-    lfs_exts: &BTreeSet<String>,
-    display: &str,
-    tree: Oid,
-    text: String,
-) -> Result<(Oid, String)> {
-    let result = pointer::parse(&text).and_then(|ptr| {
-        util::debug_fail("rebuild")?;
-        smudge::rebuild(repo, &ptr, display)?;
-        verified::add_text(repo, text.as_bytes());
-        Ok(())
-    });
-    let Err(err) = result else { return Ok((tree, text)) };
-    store_whole(repo, document, doc_hash, lfs_exts, display, &format!("its rebuild check failed ({err})"))
-}
-
-/// The document as one blob (PROFILE original), read back before it is
-/// trusted. The last resort: costs what plain git would, loses nothing.
-fn store_whole(
-    repo: &Repository,
-    document: &[u8],
-    doc_hash: &str,
-    lfs_exts: &BTreeSet<String>,
-    display: &str,
-    why: &str,
-) -> Result<(Oid, String)> {
-    let tree = write_tree(repo, vec![(ziplayout::ORIGINAL.to_owned(), Cow::Borrowed(document))], &[], lfs_exts)
-        .map_err(|err| {
-            Error(format!("{display} could not be stored ({err}); it was to be stored whole, because {why}"))
-        })?;
-    crate::error!("{display}: stored whole: {why}");
-    eprintln!(
-        "[zippy] {}: stored whole, because {}. Please report this document's producer.",
-        text::one_line(display),
-        text::one_line(why)
-    );
-    let text = pointer::write(&tree.to_string(), doc_hash, pointer::ORIGINAL_PROFILE, &[], None, b"", false)?;
-    let ptr = pointer::parse(&text)?;
-    smudge::rebuild(repo, &ptr, display)
-        .map_err(|err| Error(format!("the stored copy of {display} does not read back: {err}")))?;
-    verified::add_text(repo, text.as_bytes());
-    Ok((tree, text))
-}
-
 /// Why clean gives git no content for a path.
 pub enum CleanError {
     /// The file must not be stored as it is; the text says what to do.
@@ -284,11 +303,23 @@ impl From<Error> for CleanError {
     }
 }
 
-/// (pointer blob oid, parts tree oid) written by this process, not recorded yet.
-pub static NEW_TREES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// What git gets for a document.
+pub struct Cleaned {
+    /// the content for the index: a pointer, or the document itself when it stays as it is
+    pub data: Vec<u8>,
+    /// the version that was stored for it, when it is a new one
+    pub new: Option<StagedVersion>,
+}
+
+impl Cleaned {
+    /// Content that refers to nothing new.
+    fn as_before(data: Vec<u8>) -> Cleaned {
+        Cleaned { data, new: None }
+    }
+}
 
 /// The pointer for `document`, the content of `path` that git handed the filter.
-pub fn clean_bytes(repo: &Repository, path: &str, document: &[u8]) -> result::Result<Vec<u8>, CleanError> {
+pub fn clean_bytes(repo: &Repository, path: &str, document: &[u8]) -> result::Result<Cleaned, CleanError> {
     // Windows callers may pass backslashes; elsewhere a backslash is an
     // ordinary character of the name and must stay one for the index lookup.
     let rel_path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_owned() };
@@ -296,7 +327,7 @@ pub fn clean_bytes(repo: &Repository, path: &str, document: &[u8]) -> result::Re
     if pointer::is_pointer(document) {
         if is_index_pointer(repo, &rel_path, document) {
             info!("{rel_path}: holds the index's pointer text, kept as it is");
-            return Ok(document.to_vec());
+            return Ok(Cleaned::as_before(document.to_vec()));
         }
         crate::error!("{path}: worktree file is a pointer, not a document");
         return Err(CleanError::Refused(format!(
@@ -309,7 +340,7 @@ pub fn clean_bytes(repo: &Repository, path: &str, document: &[u8]) -> result::Re
     }
     if is_plain_in_index(repo, &rel_path, document) {
         info!("{rel_path}: committed as the document itself and unchanged; left as it is (git zippy convert)");
-        return Ok(document.to_vec());
+        return Ok(Cleaned::as_before(document.to_vec()));
     }
     let lfs_exts = lfs::extensions_for(repo, &rel_path);
     if !lfs_exts.is_empty() {
@@ -318,61 +349,27 @@ pub fn clean_bytes(repo: &Repository, path: &str, document: &[u8]) -> result::Re
     let hash = sha256_hex(document);
     if let Some(kept) = kept_pointer(repo, &rel_path, &hash, &lfs_exts) {
         info!("{rel_path}: unchanged (HASH {hash}), kept the pointer in the index");
-        return Ok(kept);
+        return Ok(Cleaned::as_before(kept));
     }
-    // Whatever goes wrong while describing the document (a zip nobody
-    // foresaw, a bug), it is still stored: whole, and said so.
-    let described = util::guard(|| {
-        util::debug_fail("panic-clean")?;
-        let (tree, text) = store_document(repo, document, &hash, &lfs_exts, path)?;
-        // A pointer this large is not read back as one (the hooks would skip
-        // it and its parts would never be published): entries with huge
-        // extra fields or comments. The document is stored whole instead.
-        if text.len() > limits::MAX_POINTER_BYTES {
-            return store_whole(
-                repo,
-                document,
-                &hash,
-                &lfs_exts,
-                path,
-                &format!("its pointer would be larger than {} bytes", limits::MAX_POINTER_BYTES),
-            );
-        }
-        checked(repo, document, &hash, &lfs_exts, path, tree, text)
-    });
-    let (tree, text) = match described {
-        Ok(value) => value,
-        Err(err) => store_whole(
-            repo,
-            document,
-            &hash,
-            &lfs_exts,
-            path,
-            &format!("it could not be unpacked for rebuilding ({err})"),
-        )?,
-    };
-    info!("Wrote pointer for {rel_path}: tree={tree} hash={hash}");
-    let data = text.into_bytes();
-    let blob = Oid::hash_object(ObjectType::Blob, &data).map_err(Error::from)?;
-    util::lock(&NEW_TREES).push((blob.to_string(), tree.to_string()));
-    Ok(data)
+    let stored = Cleaner { repo, path, document, hash: &hash, lfs_exts: &lfs_exts }.store()?;
+    info!("Wrote pointer for {rel_path}: tree={} hash={hash}", stored.tree);
+    let data = stored.text.into_bytes();
+    let pointer = Oid::hash_object(ObjectType::Blob, &data).map_err(Error::from)?;
+    Ok(Cleaned { data, new: Some(StagedVersion { pointer, tree: stored.tree }) })
 }
 
-/// Add `NEW_TREES` to refs/zippy/staged; a failure costs only the protection.
-/// Returns whether there were any.
-pub fn record_new_trees(repo: &Repository) -> bool {
-    let trees: Vec<(String, String)> = mem::take(&mut *util::lock(&NEW_TREES));
-    if trees.is_empty() {
-        return false;
+/// Adds what clean stored to refs/zippy/staged; a failure costs only the protection.
+pub fn record_new_versions(repo: &Repository, versions: &[StagedVersion]) {
+    if versions.is_empty() {
+        return;
     }
-    if let Err(err) = container::record_staged(repo, &trees) {
-        warning!("could not record {} parts tree(s) in refs/zippy/staged: {}", trees.len(), err);
+    if let Err(err) = container::record_staged(repo, versions) {
+        warning!("could not record {} parts tree(s) in refs/zippy/staged: {err}", versions.len());
         eprintln!(
             "[zippy] warning: could not protect {} new document version(s) from 'git gc' ({err}); commit and push them soon",
-            trees.len()
+            versions.len()
         );
     }
-    true
 }
 
 #[cfg(test)]

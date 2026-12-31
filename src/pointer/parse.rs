@@ -5,17 +5,20 @@ use std::sync::LazyLock;
 
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::{Engine as _, alphabet};
+use git2::Oid;
 
 use crate::compression::breaks::Breaks;
-use crate::compression::{deduce, profiles};
-use crate::document::pointer::{
-    Cd, Entry, FALLBACK_PROFILE, FIELD_KEYS, Lfh, OLDEST_MAJOR, ORIGINAL_PROFILE, OTHER_FORMAT, POINTER_MAGIC, Pointer,
-    Policy, VERSION, format_version, is_safe, perr,
-};
+use crate::compression::profiles::{self, Profile};
+use crate::compression::settings::{self, Event, Model, Settings};
+use crate::git;
 use crate::limits;
 use crate::num::{to_u16, to_u32};
+use crate::pointer::{
+    Cd, DataDescriptor, Entry, FIELD_KEYS, Lfh, MainProfile, OLDEST_MAJOR, POINTER_MAGIC, Pointer, Recipe, VERSION,
+    format_version, is_safe, perr,
+};
 use crate::text;
-use crate::util::{Error, Result};
+use crate::util::{Error, ErrorKind, Result};
 
 /// A number as the format writes it, digits without a leading zero. One too
 /// large for 64 bits becomes the largest: as a version it is simply "newer".
@@ -160,18 +163,26 @@ pub fn decode_b64(text: &str) -> Result<Vec<u8>> {
     B64_LENIENT.decode(text.as_bytes()).map_err(|err| perr(format!("bad base64 value: {err}")))
 }
 
-/// A profile as a pointer writes it: a description of the compressor.
-fn valid_profile(text: &str) -> bool {
-    profiles::parse_spec(text).is_some()
+/// The profile a PROFILE line or profile= describes. The error is for what is
+/// not a description this build can run: a name (pointers from before 1.0 was
+/// final) or a newer build's.
+fn known_profile(text: &str) -> Result<Profile> {
+    profiles::parse_spec(text).ok_or_else(|| Error {
+        message: format!(
+            "pointer of another format: its compression profile {} is not a description this build can read",
+            text::quoted(text)
+        ),
+        kind: ErrorKind::OtherFormat,
+    })
 }
 
-/// The reason for a PROFILE or profile= that is not a description this build
-/// can run: a name (pointers from before 1.0 was final) or a newer build's.
-pub fn unknown_profile(text: &str) -> Error {
-    perr(format!(
-        "{OTHER_FORMAT}: its compression profile {} is not a description this build can read",
-        text::quoted(text)
-    ))
+/// What the PROFILE line says.
+pub fn parse_main_profile(text: &str) -> Result<MainProfile> {
+    match text {
+        "original" => Ok(MainProfile::Original),
+        "fallback" => Ok(MainProfile::Fallback),
+        _ => known_profile(text).map(MainProfile::Known),
+    }
 }
 
 /// A tool and its version: `[a-z0-9][a-z0-9.+-]*/[0-9A-Za-z][0-9A-Za-z.+-]*`.
@@ -187,8 +198,8 @@ fn valid_fallback(text: &str) -> bool {
 
 /// The id of a git tree, 40 hex digits: SHA-1 repositories only, since the
 /// container and libgit2 here know no other.
-fn valid_tree(text: &str) -> bool {
-    text.len() == 40 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+fn parse_tree(text: &str) -> Option<Oid> {
+    git::full_oid(text).filter(|_| !text.bytes().any(|byte| byte.is_ascii_uppercase()))
 }
 
 /// A SHA-256 as 64 lowercase hex digits.
@@ -199,7 +210,7 @@ fn valid_hash(text: &str) -> bool {
 /// The header fields of one entry, or of the DEFAULTS line. Each has the name
 /// the pointer gives it; `Lfh` and `Cd` say what it is.
 #[derive(Clone, Default)]
-struct Vals {
+struct Fields {
     /// `Lfh::version_needed`
     ver: u16,
     /// `Lfh::flags`
@@ -222,8 +233,8 @@ struct Vals {
     iattr: u16,
     /// `Cd::external_attr`
     eattr: u32,
-    /// The data descriptor: 0 none, 1 without signature, 2 with it.
-    dd: u16,
+    /// `Entry::descriptor`: 0 none, 1 without signature, 2 with it
+    dd: DataDescriptor,
     /// `Lfh::extra`
     lextra: Vec<u8>,
     /// `Cd::extra`
@@ -232,60 +243,63 @@ struct Vals {
     comment: Vec<u8>,
 }
 
-/// Puts one header field into `vals`; false when `key` is no header field.
-fn decode_field(vals: &mut Vals, key: &str, value: &str) -> Result<bool> {
+/// Puts one header field into `fields`; false when `key` is no header field.
+fn decode_field(fields: &mut Fields, key: &str, value: &str) -> Result<bool> {
     match key {
-        "ver" => vals.ver = to_u16(parse_uint(value, 16)?),
-        "flags" => vals.flags = to_u16(parse_uint(value, 16)?),
-        "method" => vals.method = to_u16(parse_uint(value, 16)?),
-        "time" => vals.time = to_u16(parse_uint(value, 16)?),
-        "date" => vals.date = to_u16(parse_uint(value, 16)?),
-        "made" => vals.made = to_u16(parse_uint(value, 16)?),
-        "cdver" => vals.cdver = to_u16(parse_uint(value, 16)?),
-        "cdtime" => vals.cdtime = to_u16(parse_uint(value, 16)?),
-        "cddate" => vals.cddate = to_u16(parse_uint(value, 16)?),
-        "iattr" => vals.iattr = to_u16(parse_uint(value, 16)?),
-        "eattr" => vals.eattr = to_u32(parse_uint(value, 32)?),
+        "ver" => fields.ver = to_u16(parse_uint(value, 16)?),
+        "flags" => fields.flags = to_u16(parse_uint(value, 16)?),
+        "method" => fields.method = to_u16(parse_uint(value, 16)?),
+        "time" => fields.time = to_u16(parse_uint(value, 16)?),
+        "date" => fields.date = to_u16(parse_uint(value, 16)?),
+        "made" => fields.made = to_u16(parse_uint(value, 16)?),
+        "cdver" => fields.cdver = to_u16(parse_uint(value, 16)?),
+        "cdtime" => fields.cdtime = to_u16(parse_uint(value, 16)?),
+        "cddate" => fields.cddate = to_u16(parse_uint(value, 16)?),
+        "iattr" => fields.iattr = to_u16(parse_uint(value, 16)?),
+        "eattr" => fields.eattr = to_u32(parse_uint(value, 32)?),
         "dd" => {
-            let number = parse_uint(value, 16)?;
-            if number > 2 {
-                return Err(perr(format!("bad dd value {number}")));
-            }
-            vals.dd = to_u16(number);
+            fields.dd = match parse_uint(value, 16)? {
+                0 => DataDescriptor::None,
+                1 => DataDescriptor::Bare,
+                2 => DataDescriptor::Signed,
+                number => return Err(perr(format!("bad dd value {number}"))),
+            };
         }
-        "lextra" => vals.lextra = decode_bytes(value)?,
-        "cextra" => vals.cextra = decode_bytes(value)?,
-        "comment" => vals.comment = decode_bytes(value)?,
+        "lextra" => fields.lextra = decode_bytes(value)?,
+        "cextra" => fields.cextra = decode_bytes(value)?,
+        "comment" => fields.comment = decode_bytes(value)?,
         _ => return Ok(false),
     }
     Ok(true)
 }
 
 /// The entry these header fields and this way of rebuilding describe.
-fn entry_from_values(name_raw: Vec<u8>, vals: Vals, policy: Policy) -> Entry {
+fn new_entry(name_raw: Vec<u8>, fields: Fields, recipe: Recipe, part: Option<usize>) -> Entry {
     Entry {
-        name: text::decode_zip_name(&name_raw, vals.flags),
+        name: text::decode_zip_name(&name_raw, fields.flags),
         is_dir: name_raw.ends_with(b"/"),
         name_raw,
         lfh: Lfh {
-            version_needed: vals.ver,
-            flags: vals.flags,
-            method: vals.method,
-            dos_time: vals.time,
-            dos_date: vals.date,
-            extra: vals.lextra,
+            version_needed: fields.ver,
+            flags: fields.flags,
+            method: fields.method,
+            dos_time: fields.time,
+            dos_date: fields.date,
+            extra: fields.lextra,
         },
         cd: Cd {
-            version_made_by: vals.made,
-            version_needed: vals.cdver,
-            dos_time: vals.cdtime,
-            dos_date: vals.cddate,
-            internal_attr: vals.iattr,
-            external_attr: vals.eattr,
-            extra: vals.cextra,
-            comment: vals.comment,
+            version_made_by: fields.made,
+            version_needed: fields.cdver,
+            dos_time: fields.cdtime,
+            dos_date: fields.cddate,
+            internal_attr: fields.iattr,
+            external_attr: fields.eattr,
+            extra: fields.cextra,
+            comment: fields.comment,
         },
-        policy: Policy { use_data_descriptor: vals.dd > 0, dd_has_signature: vals.dd == 2, ..policy },
+        descriptor: fields.dd,
+        recipe,
+        part,
     }
 }
 
@@ -294,23 +308,56 @@ fn bad_item(line: &str, n: usize, item: &str) -> Error {
     perr(format!("line {n}: bad {line} item {}", text::quoted(item)))
 }
 
-/// Refuses an entry whose fields contradict each other.
-fn check_policy(n: usize, policy: &Policy) -> Result<()> {
-    let (pre, dfl, opaque) = (policy.preflate.is_some(), policy.deflate.is_some(), policy.opaque);
-    let ways = [pre, policy.breaks != Breaks::None, dfl, opaque];
-    if ways.into_iter().filter(|&given| given).count() > 1 {
-        return Err(perr(format!("line {n}: more than one of flush/breaks, preflate, deflate, opaque")));
+/// The items of an ENTRY line that say how to rebuild the data, as they come.
+/// `recipe` checks what they say together.
+#[derive(Default)]
+struct RecipeItems {
+    /// `flush=` or `breaks=`
+    breaks: Option<Breaks>,
+    /// `preflate=`
+    preflate: Option<Vec<u8>>,
+    /// `profile=`
+    profile: Option<Profile>,
+    /// `deflate=`
+    deflate: Option<Settings>,
+    /// `events=`
+    events: Option<Vec<Event>>,
+    /// `residual=1`
+    residual: bool,
+    /// `part=`
+    part: Option<usize>,
+    /// `opaque=1`
+    opaque: bool,
+}
+
+impl RecipeItems {
+    /// The recipe on line `n`, or an error when its items contradict each other.
+    fn recipe(self, n: usize) -> Result<Recipe> {
+        let (preflate, deflate, opaque) = (self.preflate.is_some(), self.deflate.is_some(), self.opaque);
+        let ways = [preflate, self.breaks.is_some(), deflate, opaque];
+        if ways.into_iter().filter(|&given| given).count() > 1 {
+            return Err(perr(format!("line {n}: more than one of flush/breaks, preflate, deflate, opaque")));
+        }
+        if self.profile.is_some() && (preflate || deflate || opaque) {
+            return Err(perr(format!("line {n}: profile with preflate, deflate or opaque")));
+        }
+        if !deflate && (self.events.is_some() || self.residual) {
+            return Err(perr(format!("line {n}: events or residual without a model")));
+        }
+        if opaque && self.part.is_some() {
+            return Err(perr(format!("line {n}: opaque with part")));
+        }
+        Ok(if opaque {
+            Recipe::Opaque
+        } else if let Some(corrections) = self.preflate {
+            Recipe::Preflate(corrections)
+        } else if let Some(settings) = self.deflate {
+            let model = Model { settings, events: self.events.unwrap_or_default() };
+            Recipe::Model { model, residual: self.residual }
+        } else {
+            Recipe::Profile { own: self.profile, breaks: self.breaks.unwrap_or_default() }
+        })
     }
-    if policy.profile.is_some() && (pre || dfl || opaque) {
-        return Err(perr(format!("line {n}: profile with preflate, deflate or opaque")));
-    }
-    if !dfl && (!policy.events.is_empty() || policy.residual) {
-        return Err(perr(format!("line {n}: events or residual without a model")));
-    }
-    if opaque && policy.part.is_some() {
-        return Err(perr(format!("line {n}: opaque with part")));
-    }
-    Ok(())
 }
 
 /// What the lines read so far have said.
@@ -322,7 +369,7 @@ struct Parser<'text> {
     /// The ARCHIVE line: the zip's comment, and whether there is a layout patch.
     archive: Option<(Vec<u8>, bool)>,
     /// The DEFAULTS line.
-    defaults: Option<Vals>,
+    defaults: Option<Fields>,
     /// The ENTRY lines.
     entries: Vec<Entry>,
     /// Bytes in the extra fields and comments of all entries.
@@ -407,21 +454,16 @@ impl<'text> Parser<'text> {
             }
         }
         // in the order of FIELD_KEYS, whatever the line's: it decides which error comes first
-        let (mut fields, mut missing) = (Vec::new(), Vec::new());
-        for key in FIELD_KEYS {
-            match given.iter().find(|(known, _)| *known == key) {
-                Some(&field) => fields.push(field),
-                None => missing.push(key),
-            }
-        }
+        let value_of = |key: &str| given.iter().find(|(known, _)| *known == key).map(|(_, value)| *value);
+        let missing: Vec<&str> = FIELD_KEYS.into_iter().filter(|key| value_of(key).is_none()).collect();
         if !missing.is_empty() {
             return Err(perr(format!("line {n}: DEFAULTS lacks {}", missing.join(", "))));
         }
-        let mut vals = Vals::default();
-        for (key, value) in fields {
-            decode_field(&mut vals, key, value)?;
+        let mut fields = Fields::default();
+        for (key, value) in FIELD_KEYS.into_iter().filter_map(|key| Some((key, value_of(key)?))) {
+            decode_field(&mut fields, key, value)?;
         }
-        self.defaults = Some(vals);
+        self.defaults = Some(fields);
         Ok(())
     }
 
@@ -435,19 +477,20 @@ impl<'text> Parser<'text> {
         }
         let mut items = rest.split(' ');
         let name = items.next().unwrap_or("");
-        let mut vals = defaults.clone();
-        let mut policy = Policy::default();
+        let mut fields = defaults.clone();
+        let mut recipe_items = RecipeItems::default();
         let mut seen: HashSet<&str> = HashSet::new();
         for item in items {
             let pair = item.split_once('=').filter(|&(key, _)| seen.insert(key));
             let (key, value) = pair.ok_or_else(|| bad_item("ENTRY", n, item))?;
-            if !decode_field(&mut vals, key, value)? {
-                self.policy_item(n, key, value, &mut policy)?;
+            if !decode_field(&mut fields, key, value)? {
+                self.recipe_item(n, key, value, &mut recipe_items)?;
             }
         }
-        check_policy(n, &policy)?;
+        let part = recipe_items.part;
+        let recipe = recipe_items.recipe(n)?;
         // every entry carries its own copy of these, defaults included
-        self.field_bytes += vals.lextra.len() + vals.cextra.len() + vals.comment.len();
+        self.field_bytes += fields.lextra.len() + fields.cextra.len() + fields.comment.len();
         if self.field_bytes > limits::MAX_POINTER_FIELD_BYTES {
             return Err(perr(format!(
                 "the entries' extra fields and comments add up to more than {} MiB",
@@ -458,61 +501,56 @@ impl<'text> Parser<'text> {
         if name_raw.len() > 0xFFFF {
             return Err(perr(format!("line {n}: an entry name is longer than 65535 bytes")));
         }
-        self.entries.push(entry_from_values(name_raw, vals, policy));
+        self.entries.push(new_entry(name_raw, fields, recipe, part));
         Ok(())
     }
 
     /// One item of an ENTRY line that says how to rebuild the data.
-    fn policy_item(&self, n: usize, key: &str, value: &str, policy: &mut Policy) -> Result<()> {
+    fn recipe_item(&self, n: usize, key: &str, value: &str, items: &mut RecipeItems) -> Result<()> {
         let bad = |what: &str| Err(perr(format!("line {n}: bad {what} {}", text::quoted(value))));
         match key {
             "flush" | "breaks" => {
-                if policy.breaks != Breaks::None {
+                if items.breaks.is_some() {
                     return Err(perr(format!("line {n}: both flush and breaks")));
                 }
                 let offsets = decode_gaps(value)?;
-                policy.breaks =
-                    if key == "flush" { Breaks::full_flushes(offsets) } else { Breaks::block_ends(offsets) };
+                let breaks = if key == "flush" { Breaks::full_flushes(offsets) } else { Breaks::block_ends(offsets) };
+                items.breaks = Some(breaks);
             }
-            "preflate" => policy.preflate = Some(decode_b64(value)?),
+            "preflate" => items.preflate = Some(decode_b64(value)?),
             "profile" => {
-                if value == FALLBACK_PROFILE || value == ORIGINAL_PROFILE {
-                    return bad("profile");
-                }
-                if !valid_profile(value) {
-                    return Err(unknown_profile(value));
-                }
-                policy.profile = Some(value.to_owned());
+                let MainProfile::Known(own) = parse_main_profile(value)? else { return bad("profile") };
+                items.profile = Some(own);
             }
             "deflate" => {
-                if deduce::parse_params(value).is_none() {
+                items.deflate = Settings::parse(value);
+                if items.deflate.is_none() {
                     return bad("deflate model");
                 }
-                policy.deflate = Some(value.to_owned());
             }
             "events" => {
-                if deduce::parse_events(value).is_none() {
+                items.events = settings::parse_events(value);
+                if items.events.is_none() {
                     return bad("events");
                 }
-                value.clone_into(&mut policy.events);
             }
             "residual" => {
                 if value != "1" {
                     return bad("residual value");
                 }
-                policy.residual = true;
+                items.residual = true;
             }
             "part" => {
                 if value != self.entries.len().to_string() {
                     return Err(perr(format!("line {n}: part={value} is not this entry's position")));
                 }
-                policy.part = Some(self.entries.len());
+                items.part = Some(self.entries.len());
             }
             "opaque" => {
                 if value != "1" {
                     return bad("opaque value");
                 }
-                policy.opaque = true;
+                items.opaque = true;
             }
             _ => self.unknown(&format!("ENTRY key {}", text::quoted(key)))?,
         }
@@ -523,15 +561,16 @@ impl<'text> Parser<'text> {
     fn finish(self) -> Result<Pointer> {
         let value = |key: &str| self.head.iter().find(|(known, _)| *known == key).map(|(_, value)| (*value).to_owned());
         let required = |key: &str| value(key).ok_or_else(|| perr(format!("pointer has no {key} line")));
-        let (tree, hash, profile) = (required("TREE")?, required("HASH")?, required("PROFILE")?);
+        let (tree_text, hash, profile_text) = (required("TREE")?, required("HASH")?, required("PROFILE")?);
         let fallback = value("FALLBACK");
-        if !valid_tree(&tree) {
-            return Err(perr(format!("bad TREE {}", text::quoted(&tree))));
-        }
+        let Some(tree) = parse_tree(&tree_text) else {
+            return Err(perr(format!("bad TREE {}", text::quoted(&tree_text))));
+        };
         if !valid_hash(&hash) {
             return Err(perr(format!("bad HASH {}", text::quoted(&hash))));
         }
-        if profile == ORIGINAL_PROFILE {
+        let profile = parse_main_profile(&profile_text)?;
+        if profile == MainProfile::Original {
             if !self.entries.is_empty() || self.defaults.is_some() || self.archive.is_some() || fallback.is_some() {
                 return Err(perr("PROFILE original takes no DEFAULTS, ENTRY, ARCHIVE or FALLBACK lines"));
             }
@@ -552,21 +591,24 @@ impl<'text> Parser<'text> {
     }
 
     /// What must hold when the document is stored as parts, not whole.
-    fn check_unpacked(&self, profile: &str, fallback: Option<&str>) -> Result<()> {
-        if profile != FALLBACK_PROFILE && !valid_profile(profile) {
-            return Err(unknown_profile(profile));
-        }
+    fn check_unpacked(&self, profile: &MainProfile, fallback: Option<&str>) -> Result<()> {
         if self.entries.is_empty() {
             return Err(perr("pointer has no entries"));
         }
-        if self.entries.iter().any(|entry| entry.policy.profile.as_deref() == Some(profile)) {
+        let repeats = |recipe: &Recipe| match (recipe, profile) {
+            (Recipe::Profile { own: Some(own), breaks: _ }, MainProfile::Known(main)) => own == main,
+            _ => false,
+        };
+        if self.entries.iter().any(|entry| repeats(&entry.recipe)) {
             return Err(perr("an entry repeats the PROFILE line's profile"));
         }
         match fallback {
-            Some(tool) if !valid_fallback(tool) => {
-                Err(perr(format!("bad FALLBACK {} for PROFILE {}", text::quoted(tool), text::quoted(profile))))
-            }
-            None if self.entries.iter().any(|entry| entry.policy.preflate.is_some()) => {
+            Some(tool) if !valid_fallback(tool) => Err(perr(format!(
+                "bad FALLBACK {} for PROFILE {}",
+                text::quoted(tool),
+                text::quoted(&profile.to_string())
+            ))),
+            None if self.entries.iter().any(|entry| matches!(entry.recipe, Recipe::Preflate(_))) => {
                 Err(perr("preflate corrections without a FALLBACK line"))
             }
             _ => Ok(()),

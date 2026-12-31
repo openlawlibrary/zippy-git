@@ -3,11 +3,10 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 use std::{env, fs};
 
-use git2::Repository;
+use git2::{Oid, Repository};
 
 use crate::git;
 use crate::storage::container::refs::zippy_dir;
@@ -19,12 +18,18 @@ use crate::util;
 /// The remotes this process has fetched the container of.
 static FETCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// Set by the single-file smudge filter, which is one process per document:
-/// "once per process" limits nothing there, so a fetch that did not bring
-/// the tree is remembered in a file for a few seconds, and a checkout of
-/// many documents with missing parts fetches every few seconds, not once
-/// per document. 'git zippy checkout' always fetches (`ZIPPY_FETCH_NOW`).
-pub static ONE_DOCUMENT: AtomicBool = AtomicBool::new(false);
+/// How often a git command may fetch for parts trees that a fetch does not bring.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Fetching {
+    /// Once per remote: this process sees all documents of the command.
+    OncePerProcess,
+    /// Every few seconds: this process is one of many, one for each document
+    /// (the single-file smudge filter). A fetch that did not bring the tree is
+    /// remembered in a file for that time, so that a checkout of many documents
+    /// with missing parts does not fetch for each. 'git zippy checkout' always
+    /// fetches (`ZIPPY_FETCH_NOW`).
+    EveryFewSeconds,
+}
 
 /// Set by 'git zippy checkout': fetch even right after a fetch that did not help.
 pub const FETCH_NOW_ENV: &str = "ZIPPY_FETCH_NOW";
@@ -39,8 +44,7 @@ fn fetch_note(repo: &Repository) -> PathBuf {
 
 /// Whether another process has just fetched in vain, so that this one need not.
 fn fetched_just_now(repo: &Repository) -> bool {
-    ONE_DOCUMENT.load(atomic::Ordering::Relaxed)
-        && env::var_os(FETCH_NOW_ENV).is_none()
+    env::var_os(FETCH_NOW_ENV).is_none()
         && fs::symlink_metadata(fetch_note(repo))
             .and_then(|meta| meta.modified())
             .is_ok_and(|time| time.elapsed().is_ok_and(|duration| duration < FETCH_PAUSE))
@@ -48,19 +52,20 @@ fn fetched_just_now(repo: &Repository) -> bool {
 
 /// Fetch the remote containers when a parts tree is missing; true if it is
 /// there afterwards.
-pub fn fetch_for_tree(repo: &Repository, oid: &str) -> bool {
-    if fetched_just_now(repo) {
+pub fn fetch_for_tree(repo: &Repository, oid: Oid, fetching: Fetching) -> bool {
+    let one_of_many = fetching == Fetching::EveryFewSeconds;
+    if one_of_many && fetched_just_now(repo) {
         return false;
     }
     let found = fetch_for_tree_now(repo, oid);
-    if !found && ONE_DOCUMENT.load(atomic::Ordering::Relaxed) {
+    if !found && one_of_many {
         util::best_effort(fs::create_dir_all(zippy_dir(repo)).and_then(|()| fs::write(fetch_note(repo), b"")));
     }
     found
 }
 
 /// Fetch from one remote after the other until the parts tree `oid` is here.
-fn fetch_for_tree_now(repo: &Repository, oid: &str) -> bool {
+fn fetch_for_tree_now(repo: &Repository, oid: Oid) -> bool {
     let mut remotes = Vec::new();
     let names = repo.remotes();
     for name in names.iter().flat_map(|list| list.iter()).flatten() {
@@ -99,7 +104,7 @@ fn fetch_for_tree_now(repo: &Repository, oid: &str) -> bool {
         if let Ok(fresh) = Repository::open(&git_dir)
             && exists(&fresh, oid)
         {
-            log(&format!("parts tree {oid:.12} fetched with the {name} container"));
+            log(&format!("parts tree {:.12} fetched with the {name} container", oid.to_string()));
             return true;
         }
     }

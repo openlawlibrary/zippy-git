@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use git2::{Oid, Repository};
 
-use crate::document::ziplayout;
+use crate::document::part_paths;
 use crate::git::{MODE_FILE, MODE_TREE};
 use crate::limits;
 use crate::storage::lfs;
@@ -31,7 +31,7 @@ fn folder_node<'tree, 'doc>(
         let next = node.entry(component.to_owned()).or_insert_with(|| Node::Dir(BTreeMap::new()));
         node = match next {
             Node::Dir(children) => children,
-            Node::File(_) => return Err(Error(format!("{full}: a part and a folder share a name"))),
+            Node::File(_) => return Err(Error::new(format!("{full}: a part and a folder share a name"))),
         };
     }
     Ok(node)
@@ -71,9 +71,9 @@ pub fn write_tree(
         let (folder, leaf) = path.rsplit_once('/').map_or((None, path.as_str()), |(folder, leaf)| (Some(folder), leaf));
         let node = folder_node(&mut root, folder, &path)?;
         if matches!(node.get(leaf), Some(Node::Dir(_))) {
-            return Err(Error(format!("{path}: a part and a folder share a name")));
+            return Err(Error::new(format!("{path}: a part and a folder share a name")));
         }
-        let blob = if path == ziplayout::ORIGINAL && !lfs_exts.is_empty() && !data.is_empty() {
+        let blob = if path == part_paths::ORIGINAL && !lfs_exts.is_empty() && !data.is_empty() {
             Cow::Owned(lfs::store(repo, &data)?)
         } else {
             match lfs::blob_for_part(repo, leaf, &data, lfs_exts)? {
@@ -114,13 +114,13 @@ pub fn split_matches_at(
             return Ok(false);
         }
         *left -= 1;
-        let name = entry.name().ok_or_else(|| Error("tree entry name is not UTF-8".into()))?;
+        let name = entry.name().ok_or_else(|| Error::new("tree entry name is not UTF-8".into()))?;
         let path = format!("{prefix}{name}");
         if entry.filemode() == MODE_TREE {
             if depth >= limits::MAX_NAME_DEPTH + 4 {
                 return Ok(false);
             }
-            let anywhere = path != ziplayout::RESERVED;
+            let anywhere = path != part_paths::RESERVED;
             if anywhere && passed.contains(&entry.id()) {
                 continue;
             }
@@ -137,7 +137,7 @@ pub fn split_matches_at(
         if size == 0 {
             continue;
         }
-        let want = if path == ziplayout::ORIGINAL { !exts.is_empty() } else { exts.contains(&lfs::ext_of(name)) };
+        let want = if path == part_paths::ORIGINAL { !exts.is_empty() } else { exts.contains(&lfs::ext_of(name)) };
         let is_lfs =
             size <= lfs::MAX_POINTER_SIZE && lfs::parse_pointer(repo.find_blob(entry.id())?.content()).is_some();
         if want != is_lfs {

@@ -2,11 +2,12 @@
 //! (before 2.11) or without `filter.zippy.process`.
 
 use std::io::{self, Read as _, Write as _};
-use std::sync::atomic;
 
-use crate::document::{clean, pointer, smudge};
+use crate::document::clean;
+use crate::document::smudge::{self, Failure};
 use crate::integration::{filter_process, setup};
-use crate::storage::container;
+use crate::pointer;
+use crate::storage::container::{self, Fetching};
 use crate::text;
 use crate::{git, log, util};
 
@@ -48,10 +49,10 @@ pub fn clean(file: Option<&str>) -> i32 {
     };
     setup::ensure_repo(&git::workdir(&repo));
     match clean::clean_bytes(&repo, path, &data) {
-        Ok(out) => {
-            filter_process::after_clean(&repo);
+        Ok(cleaned) => {
+            filter_process::after_clean(&repo, cleaned.new.as_slice());
             let mut stdout = io::stdout().lock();
-            if stdout.write_all(&out).and_then(|()| stdout.flush()).is_err() {
+            if stdout.write_all(&cleaned.data).and_then(|()| stdout.flush()).is_err() {
                 return 1;
             }
             0
@@ -71,7 +72,6 @@ pub fn clean(file: Option<&str>) -> i32 {
 /// The single-file smudge filter: never fails toward git.
 pub fn smudge(file: Option<&str>) -> i32 {
     log::use_command("smudge");
-    container::ONE_DOCUMENT.store(true, atomic::Ordering::Relaxed);
     let path = file.unwrap_or("<unknown>");
     let data = read_stdin();
     let out = if pointer::is_pointer(&data) {
@@ -80,13 +80,13 @@ pub fn smudge(file: Option<&str>) -> i32 {
             let repo = git::discover()?;
             setup::ensure_repo(&git::workdir(&repo));
             util::best_effort(container::fold_tracking(&repo));
-            smudge::smudge_bytes(Some(&repo), path, &data)
+            smudge::smudge_bytes(&repo, path, &data, Fetching::EveryFewSeconds)
         });
         match result {
             Ok(bytes) => bytes,
             Err(err) => {
                 crate::error!("{path}: could not be rebuilt: {err}");
-                eprint!("{}", smudge::failure_report(&[(path.to_owned(), err.0)]));
+                eprint!("{}", smudge::failure_report(&[Failure { path: path.to_owned(), error: err }]));
                 data
             }
         }

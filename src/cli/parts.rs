@@ -1,12 +1,10 @@
 //! The commands on the parts container: verify, sync, prune and the hooks.
 
-use std::sync::atomic;
-
 use super::filter::read_stdin;
 use super::repo_dir;
 use crate::git;
 use crate::integration::{setup, track};
-use crate::storage::container;
+use crate::storage::container::{self, Pruned};
 use crate::text;
 use crate::util::Result;
 
@@ -22,8 +20,10 @@ pub fn reported(result: Result<i32>) -> i32 {
 /// `git zippy verify`: check every pointer of `rev`, or of HEAD and the
 /// working tree.
 pub fn verify(rev: Option<&str>) -> Result<i32> {
-    let status = container::verify(&git::discover()?, rev.unwrap_or("HEAD"))?;
-    Ok(if rev.is_none() && worktree_pointers() { 1 } else { status })
+    let report = container::verify(&git::discover()?, rev.unwrap_or("HEAD"))?;
+    print!("{report}");
+    let unfinished = rev.is_none() && worktree_pointers();
+    Ok(i32::from(unfinished || report.problems() > 0))
 }
 
 /// Name the files of the working tree that hold pointer text; whether there are any.
@@ -45,14 +45,13 @@ fn worktree_pointers() -> bool {
 /// `git zippy sync`: send `remote` the parts it lacks.
 pub fn sync(remote: &str) -> Result<i32> {
     let repo = git::discover()?;
-    container::SYNCING.store(true, atomic::Ordering::Relaxed);
     container::sync_command(&repo, remote)?;
     Ok(0)
 }
 
 /// `git zippy prune`: drop unpushed versions that nothing names any more.
 pub fn prune() -> Result<i32> {
-    let (kept, dropped) = container::prune(&git::discover()?)?;
+    let Pruned { kept, dropped } = container::prune(&git::discover()?)?;
     println!("{}: {dropped} parts tree(s) dropped, {kept} kept", container::LOCAL);
     Ok(0)
 }

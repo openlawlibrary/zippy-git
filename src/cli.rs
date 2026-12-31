@@ -250,7 +250,7 @@ fn repo_dir() -> Option<PathBuf> {
 
 /// The top of the working tree, for a command that cannot work without one.
 fn needed_repo_dir() -> Result<PathBuf> {
-    repo_dir().ok_or_else(|| Error("not inside a git repository".into()))
+    repo_dir().ok_or_else(|| Error::new("not inside a git repository".into()))
 }
 
 /// Print each line.

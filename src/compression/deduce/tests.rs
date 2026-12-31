@@ -2,6 +2,7 @@ use std::{iter, slice};
 
 use super::*;
 use crate::compression::patch;
+use crate::compression::settings::parse_events;
 use crate::limits;
 use crate::num::to_u64;
 
@@ -17,8 +18,16 @@ fn sample(n: usize) -> Vec<u8> {
     out
 }
 
+fn settings(text: &str) -> Settings {
+    Settings::parse(text).unwrap()
+}
+
 fn model(params: &str, events: &str) -> Model {
-    parse_model(params, events).unwrap()
+    let mut model = Model::bare(settings(params));
+    if !events.is_empty() {
+        model.events = parse_events(events).unwrap();
+    }
+    model
 }
 
 /// `deduce` finds a model that writes the same stream as this one.
@@ -27,7 +36,7 @@ fn found(data: &[u8], params: &str, events: &str, hints: &[Model]) -> Model {
     let target = compress(data, &model(params, events)).unwrap();
     let deduced = deduce(data, &target, hints).unwrap();
     let got = deduced.model.unwrap_or_else(|| panic!("no model for {params} {events}"));
-    assert!(compress(data, &got).unwrap() == target, "{} {}", got.params_text(), got.events_text());
+    assert!(compress(data, &got).unwrap() == target, "{} {}", got.settings, got.events_text());
     got
 }
 
@@ -46,7 +55,7 @@ fn a_compressor_is_found_whatever_it_flushed() {
         ("zlib-6-8-15-0", "0S,20000F"),
     ] {
         let got = found(&data, params, events, &[]);
-        assert_eq!(got.params_text().split('-').next(), params.split('-').next(), "{params} {events}");
+        assert_eq!(got.settings.to_string().split('-').next(), params.split('-').next(), "{params} {events}");
     }
 }
 
@@ -60,7 +69,7 @@ fn a_flush_in_the_middle_and_one_at_the_end() {
             for end in ["S", "F", "P", "B", "PS"] {
                 let events = format!("1000{middle},{}{end}", n - 1000);
                 let got = found(&data, "zlib-6-8-15-0", &events, &[]);
-                assert_eq!(got.events[0].1, middle, "{events}");
+                assert_eq!(got.events_text().split(',').next(), Some(&*format!("1000{middle}")), "{events}");
             }
         }
     }
@@ -77,7 +86,7 @@ fn a_fit_gives_up_on_a_run_of_empty_blocks() {
     }
     target.splice(at + 4..at + 4, b"\0\0\0\xff\xff".repeat(4));
     assert_eq!(structure(&target, to_u64(data.len())).unwrap().1[&20_000], 5);
-    assert!(fit(&data, &target, &model.params).unwrap().is_none());
+    assert!(fit(&data, &target, &model.settings).unwrap().is_none());
 }
 
 /// The full window is tried first; a smaller one when that comes close.
@@ -94,7 +103,7 @@ fn a_smaller_window_is_found() {
     };
     let (start, far, near) = (noise(120_000), noise(20_000), noise(500));
     let data = [(&*start), &far, &far, &near, &near].concat();
-    assert_eq!(found(&data, "zlib-6-8-14-0", "", &[]).params.wbits, 14);
+    assert_eq!(found(&data, "zlib-6-8-14-0", "", &[]).settings.wbits, 14);
 }
 
 /// With a hint the part is fitted at once.
@@ -103,7 +112,10 @@ fn a_hint_saves_the_search() {
     let data = sample(150_000);
     let hint = model("zlib-9-9-15-0", "");
     let got = found(&data, "zlib-9-9-15-0", "20000S,30000F,40000P", slice::from_ref(&hint));
-    assert_eq!((got.params_text(), got.events_text()), (hint.params_text(), "20000S,30000F,40000P".into()));
+    assert_eq!(
+        (got.settings.to_string(), got.events_text()),
+        (hint.settings.to_string(), "20000S,30000F,40000P".into())
+    );
 }
 
 /// A block ended early, or a flush after all the data, can change the very
@@ -125,9 +137,9 @@ fn a_stream_no_model_writes_gets_the_closest_ones() {
     let data = sample(150_000);
     let (start, rest) = data.split_at(70_000);
     let mut target = Vec::new();
-    let mut first = new_co(&model("zlib-1-8-15-0", "").params).unwrap();
+    let mut first = Deflater::new(&settings("zlib-1-8-15-0")).unwrap();
     first.compress(start, &mut target).unwrap();
-    first.flush(Z_FULL_FLUSH, &mut target).unwrap();
+    first.flush(FlushMode::Full, &mut target).unwrap();
     target.extend(compress(rest, &model("zlib-9-8-15-0", "")).unwrap());
     let hints = [model("zlib-1-8-15-0", ""), model("zlib-9-8-15-0", "")];
     let deduced = deduce(&data, &target, &hints).unwrap();
@@ -148,7 +160,7 @@ fn a_fit_gives_up_on_other_parameters() {
         ("zlib-6-1-15-0", "", "zlib-6-9-15-0"),
         ("ng-6-8-15-0", "100S", "zlib-6-8-15-0"),
     ] {
-        let got = fit(&data, &written(params, events), &model(base, "").params).unwrap();
+        let got = fit(&data, &written(params, events), &settings(base)).unwrap();
         assert!(got.is_none(), "{params} {events} as {base}");
     }
 }
@@ -156,7 +168,7 @@ fn a_fit_gives_up_on_other_parameters() {
 #[test]
 fn a_fit_has_limits() {
     let data = sample(5000);
-    let params = model("zlib-6-8-15-0", "").params;
+    let params = settings("zlib-6-8-15-0");
     assert!(fit(&data, b"\xff\xff\xff", &params).unwrap().is_none(), "no deflate stream");
     // one flush per byte: more points than a fit follows
     let events = vec!["1S"; limits::MAX_FIT_POINTS + 1].join(",");
@@ -173,46 +185,6 @@ fn a_fit_has_limits() {
 fn nothing_to_deduce() {
     let deduced = deduce(b"", b"", &[]).unwrap();
     assert!(deduced.model.is_none() && deduced.tried == 0 && deduced.nearest.is_empty());
-}
-
-#[test]
-fn a_model_has_one_spelling() {
-    for (params, events) in [("zlib-6-8-15-0", ""), ("ng-0-1-9-4", "0S,5PSFB,17B"), ("zlib-9-9-10-3", "12F")] {
-        let model = model(params, events);
-        assert_eq!((model.params_text().as_str(), model.events_text().as_str()), (params, events));
-    }
-    for bad in [
-        "",
-        "zlib",
-        "zlib-6-8-15",
-        "gzip-6-8-15-0",
-        "zlib-10-8-15-0",
-        "zlib-6-0-15-0",
-        "zlib-6-8-8-0",
-        "zlib-6-8-15-5",
-        "zlib-+6-8-15-0",
-        "zlib- 6-8-15-0",
-        "zlib-6-8-1_5-0",
-        "zlib-6-8-15-0+sync",
-        "zlib-6-8-15-0+tune8.4.258.32",
-    ] {
-        assert!(parse_model(bad, "").is_err(), "{bad}");
-    }
-    for bad in [
-        "S",
-        "5",
-        "05S",
-        "5S,",
-        "5S,0S",
-        "5S,05S",
-        "5X",
-        "-5S",
-        "5S 6S",
-        "18446744073709551615S,1S",
-        "99999999999999999999S",
-    ] {
-        assert!(parse_model("zlib-6-8-15-0", bad).is_err(), "{bad}");
-    }
 }
 
 #[test]
@@ -266,7 +238,7 @@ fn a_fit_is_exact_or_none() {
             longer.extend(compress(&data[50_000..], &model("zlib-9-8-15-0", "")).unwrap());
             for target in [whole, longer] {
                 for base in all {
-                    let Some(model) = fit(&data, &target, &model(base, "").params).unwrap() else { continue };
+                    let Some(model) = fit(&data, &target, &settings(base)).unwrap() else { continue };
                     assert!(compress(&data, &model).unwrap() == target, "{params} {events} as {base}");
                     exact += 1;
                 }
@@ -288,7 +260,7 @@ fn a_fit_ends_wherever_its_budget_does() {
         let target = compress(&data, &model).unwrap();
         let mut found = Vec::new();
         for work in (0..4_000_000).step_by(16_411) {
-            let got = fit_within(&data, &target, &model.params, work).unwrap();
+            let got = fit_within(&data, &target, &model.settings, work).unwrap();
             assert!(got.as_ref().is_none_or(|fitted| compress(&data, fitted).unwrap() == target));
             found.push(got.is_some());
         }
@@ -302,5 +274,5 @@ fn a_hint_may_come_twice() {
     let data = sample(20_000);
     let hint = model("zlib-1-1-15-0", "");
     let got = found(&data, "zlib-6-8-15-0", "", &[hint.clone(), hint]);
-    assert_eq!(got.params_text(), "zlib-6-8-15-0");
+    assert_eq!(got.settings.to_string(), "zlib-6-8-15-0");
 }

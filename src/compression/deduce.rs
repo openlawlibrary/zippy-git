@@ -12,10 +12,9 @@ use std::sync::atomic::{self, AtomicUsize};
 use std::time::{Duration, Instant};
 
 use crate::compression::patch::make_patch;
-use crate::compression::profiles::{self, Flush};
-use crate::compression::zlib::{
-    BlockInflater, Deflater, Engine, Z_BLOCK, Z_FINISH, Z_FULL_FLUSH, Z_PARTIAL_FLUSH, Z_SYNC_FLUSH, scan_boundaries,
-};
+use crate::compression::profiles;
+use crate::compression::settings::{Engine, Event, FlushMode, Model, Settings};
+use crate::compression::zlib::{BlockInflater, Deflater, scan_boundaries};
 use crate::limits;
 use crate::log::{self, Level};
 use crate::num::{to_i64, to_u64, to_usize};
@@ -50,129 +49,10 @@ pub const RESIDUAL_CANDIDATES: usize = 8;
 const COARSE_KEEP: usize = 4;
 /// Fewer matching bytes than this from the best candidate: a closer search is not worth it.
 const GIVE_UP: i64 = 32;
-/// Flushes that leave an empty block behind (all but `Z_BLOCK`).
-const EMPTY_MODES: &[u8] = b"SFP";
-
-/// zlib's number for a flush, from its letter in the pointer.
-fn mode(byte: u8) -> i32 {
-    match byte {
-        b'B' => Z_BLOCK,
-        b'P' => Z_PARTIAL_FLUSH,
-        b'S' => Z_SYNC_FLUSH,
-        _ => Z_FULL_FLUSH, // F: parse_events takes no other
-    }
-}
-
-/// The engine as a pointer names it.
-pub fn engine_name(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Zlib => "zlib",
-        Engine::Ng => "ng",
-    }
-}
-
-/// What a compressor is started with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Params {
-    /// zlib or zlib-ng.
-    pub engine: Engine,
-    /// Compression level, 0 to 9.
-    pub level: i32,
-    /// zlib's memLevel, 1 to 9.
-    pub memlevel: i32,
-    /// The window size as a power of two, 9 to 15.
-    pub wbits: i32,
-    /// zlib's strategy number, 0 to 4.
-    pub strategy: i32,
-}
-
-/// A compressor and what it was told while it ran: all it takes to write a stream again.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Model {
-    /// The compressor's settings.
-    pub params: Params,
-    /// (uncompressed offset, flush modes there)
-    pub events: Vec<(u64, String)>,
-}
-
-impl Model {
-    /// A compressor that never flushes before the end.
-    pub fn bare(params: Params) -> Model {
-        Model { params, events: Vec::new() }
-    }
-
-    /// The settings as `deflate=` has them in a pointer.
-    pub fn params_text(&self) -> String {
-        let params = &self.params;
-        format!(
-            "{}-{}-{}-{}-{}",
-            engine_name(params.engine),
-            params.level,
-            params.memlevel,
-            params.wbits,
-            params.strategy
-        )
-    }
-
-    /// The flushes as `events=` has them in a pointer: gaps, not offsets.
-    pub fn events_text(&self) -> String {
-        let mut out = Vec::with_capacity(self.events.len());
-        let mut prev = 0_u64;
-        for (off, modes) in &self.events {
-            out.push(format!("{}{}", off - prev, modes));
-            prev = *off;
-        }
-        out.join(",")
-    }
-}
-
-/// A model's parameters from pointer text: a profile's description without
-/// the pieces after `+`.
-pub fn parse_params(text: &str) -> Option<Params> {
-    let profile =
-        profiles::parse_spec(text).filter(|profile| profile.tune.is_none() && profile.flush == Flush::None)?;
-    Some(Params {
-        engine: profile.engine,
-        level: profile.level,
-        memlevel: profile.memlevel,
-        wbits: profile.wbits,
-        strategy: profile.strategy,
-    })
-}
-
-/// Events from pointer text, (0|[1-9][0-9]*)[BPSF]+(,[1-9][0-9]*[BPSF]+)*:
-/// gaps become offsets.
-pub fn parse_events(text: &str) -> Option<Vec<(u64, String)>> {
-    let mut out = Vec::new();
-    let mut off = 0_u64;
-    for (n, item) in text.split(',').enumerate() {
-        let (digits, modes) = item.split_at(item.bytes().take_while(u8::is_ascii_digit).count());
-        if modes.is_empty()
-            || !modes.bytes().all(|byte| b"BPSF".contains(&byte))
-            || (digits.starts_with('0') && digits != "0")
-        {
-            return None;
-        }
-        let gap: u64 = digits.parse().ok().filter(|&gap| gap > 0 || n == 0)?;
-        off = off.checked_add(gap)?;
-        out.push((off, modes.to_owned()));
-    }
-    Some(out)
-}
-
-/// The inverse of `params_text` / `events_text`.
-pub fn parse_model(params: &str, events: &str) -> Result<Model> {
-    let bad = || Error(format!("bad deflate model {params} {events}"));
-    Ok(Model {
-        params: parse_params(params).ok_or_else(bad)?,
-        events: if events.is_empty() { Vec::new() } else { parse_events(events).ok_or_else(bad)? },
-    })
-}
-
-/// A compressor with these settings that has seen no data.
-fn new_co(params: &Params) -> Result<Deflater> {
-    Deflater::new(params.engine, params.level, params.wbits, params.memlevel, params.strategy)
-}
+/// Flushes that leave an empty block behind (all but `Block`).
+const EMPTY_MODES: &[FlushMode] = &[FlushMode::Sync, FlushMode::Full, FlushMode::Partial];
+/// The flushes tried before the end of the stream.
+const TAIL_MODES: &[FlushMode] = &[FlushMode::Sync, FlushMode::Partial, FlushMode::Full, FlushMode::Block];
 
 /// Compresses `data[start..end]` in pieces of `chunk` bytes, appending to `out`.
 #[expect(clippy::indexing_slicing, reason = "Callers pass offsets inside the data, the smaller one first")]
@@ -183,10 +63,10 @@ fn feed(deflater: &mut Deflater, data: &[u8], start: usize, end: usize, chunk: u
     Ok(())
 }
 
-/// Flushes once for each letter in `modes`, appending to `out`.
-fn flushes(deflater: &mut Deflater, modes: &str, out: &mut Vec<u8>) -> Result<()> {
-    for byte in modes.bytes() {
-        deflater.flush(mode(byte), out)?;
+/// Makes the flushes `modes`, appending to `out`.
+fn flushes(deflater: &mut Deflater, modes: &[FlushMode], out: &mut Vec<u8>) -> Result<()> {
+    for &mode in modes {
+        deflater.flush(mode, out)?;
     }
     Ok(())
 }
@@ -195,13 +75,13 @@ fn flushes(deflater: &mut Deflater, modes: &str, out: &mut Vec<u8>) -> Result<()
 /// (sink returns false to stop).
 #[expect(clippy::indexing_slicing, reason = "Each event is checked against the one before and the data's end")]
 pub fn stream(data: &[u8], model: &Model, sink: crate::compression::profiles::Sink) -> Result<bool> {
-    let mut deflater = new_co(&model.params)?;
+    let mut deflater = Deflater::new(&model.settings)?;
     let mut buf = Vec::with_capacity(STREAM_CHUNK);
     let mut prev = 0_usize;
-    for (offset, modes) in &model.events {
-        let off = to_usize(*offset);
+    for event in &model.events {
+        let off = to_usize(event.at);
         if off < prev || off > data.len() {
-            return Err(Error(format!("event at {off} out of order or past the end of the data")));
+            return Err(Error::new(format!("event at {off} out of order or past the end of the data")));
         }
         for piece in data[prev..off].chunks(STREAM_CHUNK) {
             buf.clear();
@@ -210,9 +90,9 @@ pub fn stream(data: &[u8], model: &Model, sink: crate::compression::profiles::Si
                 return Ok(false);
             }
         }
-        for byte in modes.bytes() {
+        for &mode in &event.modes {
             buf.clear();
-            deflater.flush(mode(byte), &mut buf)?;
+            deflater.flush(mode, &mut buf)?;
             if !buf.is_empty() && !sink(&buf) {
                 return Ok(false);
             }
@@ -227,7 +107,7 @@ pub fn stream(data: &[u8], model: &Model, sink: crate::compression::profiles::Si
         }
     }
     buf.clear();
-    deflater.flush(Z_FINISH, &mut buf)?;
+    deflater.finish(&mut buf)?;
     Ok(buf.is_empty() || sink(&buf))
 }
 
@@ -254,7 +134,7 @@ fn effective_wbits(unpacked: usize) -> i32 {
 }
 
 /// Every parameter set worth trying, in canonical order.
-pub fn candidates(unpacked: usize) -> Vec<Params> {
+pub fn candidates(unpacked: usize) -> Vec<Settings> {
     let eff = effective_wbits(unpacked);
     let windows: Vec<i32> = CANONICAL_WBITS.iter().copied().filter(|&wbits| wbits == 15 || wbits < eff).collect();
     let mut out = Vec::new();
@@ -275,7 +155,7 @@ pub fn candidates(unpacked: usize) -> Vec<Params> {
                         if (strategy == 2 || strategy == 3) && wbits != 15 {
                             continue;
                         }
-                        out.push(Params { engine, level, memlevel, wbits, strategy });
+                        out.push(Settings { engine, level, memlevel, wbits, strategy });
                     }
                 }
             }
@@ -305,33 +185,21 @@ pub fn structure(target: &[u8], unpacked: u64) -> Result<(Vec<u64>, BTreeMap<u64
     Ok((want, empties, tail))
 }
 
-/// Every text of `length` letters from `alphabet`, in the alphabet's order.
-fn product(alphabet: &[u8], length: usize) -> Vec<String> {
-    let mut out = vec![String::new()];
+/// Every sequence of `length` flushes from `choice`, in the order of `choice`.
+fn sequences(choice: &[FlushMode], length: usize) -> Vec<Vec<FlushMode>> {
+    let mut out = vec![Vec::new()];
     for _ in 0..length {
-        let mut next = Vec::with_capacity(out.len() * alphabet.len());
-        for path in &out {
-            for &byte in alphabet {
-                let mut text = path.clone();
-                text.push(char::from(byte));
-                next.push(text);
-            }
-        }
-        out = next;
+        out = out
+            .iter()
+            .flat_map(|start: &Vec<FlushMode>| choice.iter().map(|&mode| [start.as_slice(), &[mode]].concat()))
+            .collect();
     }
     out
 }
 
-/// Flush sequences to try before `Z_FINISH`, shortest first.
-fn tails(n_empty: usize) -> Vec<String> {
-    let mut out = vec![String::new()];
-    for length in 1..=MAX_TAIL {
-        if length > n_empty + 1 {
-            break;
-        }
-        out.extend(product(b"SPFB", length));
-    }
-    out
+/// Flush sequences to try before the end of the stream, shortest first.
+fn tails(n_empty: usize) -> Vec<Vec<FlushMode>> {
+    (0..=MAX_TAIL.min(n_empty + 1)).flat_map(|length| sequences(TAIL_MODES, length)).collect()
 }
 
 /// Whether `bytes` is not what `target` has from `at` on.
@@ -351,12 +219,12 @@ fn spend(work: &mut u64, bytes: usize) -> bool {
 }
 
 /// The events that make `base`'s parameters reproduce `target`, or None.
-pub fn fit(data: &[u8], target: &[u8], base: &Params) -> Result<Option<Model>> {
+pub fn fit(data: &[u8], target: &[u8], base: &Settings) -> Result<Option<Model>> {
     fit_within(data, target, base, limits::fit_budget(data.len()))
 }
 
 /// `work`: the bytes all rounds and lookaheads together may compress.
-fn fit_within(data: &[u8], target: &[u8], base: &Params, work: u64) -> Result<Option<Model>> {
+fn fit_within(data: &[u8], target: &[u8], base: &Settings, work: u64) -> Result<Option<Model>> {
     let Ok((want, empties, tail_empty)) = structure(target, to_u64(data.len())) else {
         return Ok(None);
     };
@@ -367,12 +235,12 @@ fn fit_within(data: &[u8], target: &[u8], base: &Params, work: u64) -> Result<Op
     let mut fit = Fit {
         data,
         target,
-        params: *base,
+        settings: *base,
         want,
         empties,
         work,
         events: Vec::new(),
-        snap: new_co(base)?,
+        snap: Deflater::new(base)?,
         snap_in: 0,
         snap_len: 0,
         parked: BlockInflater::new(data.len())?,
@@ -406,7 +274,7 @@ struct Fit<'data> {
     /// The stream to reproduce.
     target: &'data [u8],
     /// The compressor's settings; a fit only looks for the flushes.
-    params: Params,
+    settings: Settings,
     /// Block ends inside the part, going up.
     want: Vec<u64>,
     /// How many empty blocks the target has at an offset: what flushes leave behind.
@@ -414,7 +282,7 @@ struct Fit<'data> {
     /// Bytes that may still be compressed.
     work: u64,
     /// The flushes found so far.
-    events: Vec<(u64, String)>,
+    events: Vec<Event>,
     /// The compressor after the last of these flushes.
     snap: Deflater,
     /// Bytes of `data` that `snap` has read.
@@ -443,7 +311,7 @@ impl Ahead {
     /// Ends the stream.
     fn finish(&mut self) -> Result<()> {
         self.finished = true;
-        self.deflater.flush(Z_FINISH, &mut self.out)
+        self.deflater.finish(&mut self.out)
     }
 }
 
@@ -486,18 +354,18 @@ impl Fit<'_> {
 
     /// The finished model, when no flush inside the part is missing: then one
     /// of `tails_list` before the end gives the rest of the target.
-    fn ending(&self, ahead: &Ahead, tails_list: &[String]) -> Result<Option<Model>> {
+    fn ending(&self, ahead: &Ahead, tails_list: &[Vec<FlushMode>]) -> Result<Option<Model>> {
         for tail in tails_list {
             let mut deflater = ahead.deflater.try_clone()?;
             let mut bytes = ahead.out.clone();
             flushes(&mut deflater, tail, &mut bytes)?;
-            deflater.flush(Z_FINISH, &mut bytes)?;
+            deflater.finish(&mut bytes)?;
             if self.snap_len + bytes.len() == self.target.len() && !differs(self.target, self.snap_len, &bytes) {
                 let mut events = self.events.clone();
                 if !tail.is_empty() {
-                    events.push((to_u64(self.data.len()), tail.clone()));
+                    events.push(Event { at: to_u64(self.data.len()), modes: tail.clone() });
                 }
-                return Ok(Some(Model { params: self.params, events }));
+                return Ok(Some(Model { settings: self.settings, events }));
             }
         }
         Ok(None)
@@ -545,14 +413,14 @@ impl Fit<'_> {
 
     /// The flushes that can leave the blocks the target has at `point`, those
     /// of the last event first: a producer mostly does the same every time.
-    fn options(&self, point: u64) -> Vec<String> {
-        let mut options: Vec<String> = match self.empties.get(&point) {
-            Some(&count) if count <= 3 => product(EMPTY_MODES, count),
+    fn options(&self, point: u64) -> Vec<Vec<FlushMode>> {
+        let mut options: Vec<Vec<FlushMode>> = match self.empties.get(&point) {
+            Some(&count) if count <= 3 => sequences(EMPTY_MODES, count),
             Some(_) => Vec::new(),
-            None => vec!["B".to_owned()],
+            None => vec![vec![FlushMode::Block]],
         };
-        if let Some((_, last)) = self.events.last()
-            && let Some(i) = options.iter().position(|option| option == last)
+        if let Some(last) = self.events.last()
+            && let Some(i) = options.iter().position(|option| *option == last.modes)
         {
             let option = options.remove(i);
             options.insert(0, option);
@@ -567,7 +435,7 @@ impl Fit<'_> {
         let at = to_usize(point);
         let options = self.options(point);
         let single = options.len() == 1;
-        let mut best: Option<(usize, String, Deflater, Vec<u8>)> = None;
+        let mut best: Option<(usize, Vec<FlushMode>, Deflater, Vec<u8>)> = None;
         for modes in options {
             let mut deflater = self.snap.try_clone()?;
             let mut piece = Vec::new();
@@ -595,7 +463,7 @@ impl Fit<'_> {
         let Some((_, modes, deflater, piece)) = best else {
             return Ok(false);
         };
-        self.events.push((point, modes));
+        self.events.push(Event { at: point, modes });
         self.parked.feed(&piece)?;
         self.snap = deflater;
         self.snap_in = at;
@@ -633,7 +501,7 @@ fn lookahead(
             return Ok(None);
         }
         feed(&mut look, data, pos, offset, STREAM_CHUNK, &mut out)?;
-        look.flush(Z_SYNC_FLUSH, &mut out)?;
+        look.flush(FlushMode::Sync, &mut out)?;
         pos = offset;
         if differs(target, at, &out) {
             broke = true;
@@ -655,8 +523,8 @@ fn lookahead(
         if !broke {
             // the original may have flushed here too: its last data block is not marked as final then
             let mut flushed = out.clone();
-            look.try_clone()?.flush(Z_SYNC_FLUSH, &mut flushed)?;
-            look.flush(Z_FINISH, &mut out)?;
+            look.try_clone()?.flush(FlushMode::Sync, &mut flushed)?;
+            look.finish(&mut out)?;
             return Ok(Some(matched(&out).max(matched(&flushed))));
         }
     }
@@ -669,7 +537,7 @@ fn lookahead(
     reason = "The events come from the target's own block ends: going up, inside the data; the rest is cut to length"
 )]
 fn score_model(data: &[u8], target: &[u8], model: &Model) -> Result<usize> {
-    let mut deflater = new_co(&model.params)?;
+    let mut deflater = Deflater::new(&model.settings)?;
     let mut pos = 0_usize;
     let mut prev = 0_usize;
     let mut buf = Vec::with_capacity(SCORE_CHUNK * 2);
@@ -682,16 +550,16 @@ fn score_model(data: &[u8], target: &[u8], model: &Model) -> Result<usize> {
             pos += buf.len();
         };
     }
-    for (offset, modes) in &model.events {
-        let off = to_usize(*offset);
+    for event in &model.events {
+        let off = to_usize(event.at);
         for piece in data[prev..off].chunks(SCORE_CHUNK) {
             buf.clear();
             deflater.compress(piece, &mut buf)?;
             check!();
         }
-        for byte in modes.bytes() {
+        for &mode in &event.modes {
             buf.clear();
-            deflater.flush(mode(byte), &mut buf)?;
+            deflater.flush(mode, &mut buf)?;
             check!();
         }
         prev = off;
@@ -704,12 +572,12 @@ fn score_model(data: &[u8], target: &[u8], model: &Model) -> Result<usize> {
     let rest = &target[pos.min(target.len())..];
     let mut other = deflater.try_clone()?;
     let mut fin = Vec::new();
-    deflater.flush(Z_FINISH, &mut fin)?;
+    deflater.finish(&mut fin)?;
     if fin == rest {
         return Ok(target.len());
     }
     let mut sync = Vec::new();
-    other.flush(Z_SYNC_FLUSH, &mut sync)?;
+    other.flush(FlushMode::Sync, &mut sync)?;
     Ok(pos + common_prefix(&fin, rest).max(common_prefix(&sync, rest)))
 }
 
@@ -726,7 +594,7 @@ pub struct Deduced {
 
 /// What a residual is always tried with too: data stored without compression.
 pub fn stored_models() -> [Model; 1] {
-    [Model::bare(Params { engine: Engine::Zlib, level: 0, memlevel: 8, wbits: 15, strategy: 0 })]
+    [Model::bare(Settings { engine: Engine::Zlib, level: 0, memlevel: 8, wbits: 15, strategy: 0 })]
 }
 
 /// (model, patch) with the smallest patch; ties go to the earlier model.
@@ -752,15 +620,15 @@ enum Outcome {
     /// This model writes the target.
     Exact(Model),
     /// Best matching prefix over the event guesses, and that guess.
-    Score(i64, Vec<(u64, String)>),
+    Score(i64, Vec<Event>),
 }
 
 /// One bare model scored with every event guess.
-fn score_bare(data: &[u8], target: &[u8], guesses: &[Vec<(u64, String)>], bare: Params) -> Outcome {
+fn score_bare(data: &[u8], target: &[u8], guesses: &[Vec<Event>], bare: Settings) -> Outcome {
     let mut got: i64 = -1;
-    let mut guess: Vec<(u64, String)> = Vec::new();
+    let mut guess: Vec<Event> = Vec::new();
     for events in guesses {
-        let model = Model { params: bare, events: events.clone() };
+        let model = Model { settings: bare, events: events.clone() };
         let Ok(matching) = score_model(data, target, &model) else { continue };
         if matching == target.len() {
             return Outcome::Exact(model);
@@ -780,9 +648,9 @@ struct Scored {
     /// Place in the search order, which decides between equal scores; hints are below 0.
     order: i64,
     /// The parameters.
-    bare: Params,
+    bare: Settings,
     /// The event guess that matched furthest.
-    guess: Vec<(u64, String)>,
+    guess: Vec<Event>,
 }
 
 /// When each step of a search ended, for the debug log.
@@ -830,7 +698,7 @@ fn deduce_timed(data: &[u8], target: &[u8], hints: &[Model], marks: &mut Marks) 
         data,
         target,
         guesses: event_guesses(data, target),
-        rank: grid.iter().enumerate().map(|(i, params)| (*params, to_i64(i))).collect(),
+        rank: grid.iter().enumerate().map(|(i, settings)| (*settings, to_i64(i))).collect(),
         scored: HashMap::new(),
         tried: 0,
         threads: threads::threads(),
@@ -842,7 +710,7 @@ fn deduce_timed(data: &[u8], target: &[u8], hints: &[Model], marks: &mut Marks) 
 /// Flushes the target may have had, to score every candidate with: at each
 /// place with empty blocks all sync or all full ones, or no flush at all when
 /// there is no such place.
-fn event_guesses(data: &[u8], target: &[u8]) -> Vec<Vec<(u64, String)>> {
+fn event_guesses(data: &[u8], target: &[u8]) -> Vec<Vec<Event>> {
     let mut points: Vec<(u64, usize)> = Vec::new();
     if let Ok((_, empties, _)) = structure(target, to_u64(data.len())) {
         points.extend(empties.into_iter().filter(|point| point.1 <= 3));
@@ -850,7 +718,9 @@ fn event_guesses(data: &[u8], target: &[u8]) -> Vec<Vec<(u64, String)>> {
     if points.is_empty() {
         return vec![Vec::new()];
     }
-    ["S", "F"].map(|letter| points.iter().map(|&(offset, count)| (offset, letter.repeat(count))).collect()).into()
+    [FlushMode::Sync, FlushMode::Full]
+        .map(|mode| points.iter().map(|&(at, count)| Event { at, modes: vec![mode; count] }).collect())
+        .into()
 }
 
 /// The search for one stream, and what it has found out so far.
@@ -860,11 +730,11 @@ struct Search<'data> {
     /// The stream to reproduce.
     target: &'data [u8],
     /// The flushes every candidate is scored with.
-    guesses: Vec<Vec<(u64, String)>>,
+    guesses: Vec<Vec<Event>>,
     /// Each candidate's place in the search order.
-    rank: HashMap<Params, i64>,
+    rank: HashMap<Settings, i64>,
     /// The parameters scored so far; none of them was exact.
-    scored: HashMap<Params, Scored>,
+    scored: HashMap<Settings, Scored>,
     /// How many scores and fits there were.
     tried: usize,
     /// Threads for the parallel steps.
@@ -875,13 +745,13 @@ impl Search<'_> {
     /// The exact model, or else the closest ones: hints first, then every
     /// candidate with a full window, smaller windows for the best of them, and
     /// a fit of the best ones.
-    fn steps(&mut self, grid: &[Params], hints: &[Model], marks: &mut Marks) -> Result<(Option<Model>, Vec<Model>)> {
+    fn steps(&mut self, grid: &[Settings], hints: &[Model], marks: &mut Marks) -> Result<(Option<Model>, Vec<Model>)> {
         marks.push(("structure", Instant::now()));
         if let Some(model) = self.try_hints(hints)? {
             return Ok((Some(model), Vec::new()));
         }
         marks.push(("hints", Instant::now()));
-        let stage1: Vec<Params> = grid.iter().copied().filter(|params| params.wbits == 15).collect();
+        let stage1: Vec<Settings> = grid.iter().copied().filter(|settings| settings.wbits == 15).collect();
         if let Some(model) = self.run(&stage1) {
             return Ok((Some(model), Vec::new()));
         }
@@ -889,8 +759,8 @@ impl Search<'_> {
         let promising = self.scored.values().any(|entry| -entry.neg >= GIVE_UP);
         if promising {
             let families = self.best_families();
-            let stage2: Vec<Params> =
-                grid.iter().copied().filter(|params| families.contains(&family(params))).collect();
+            let stage2: Vec<Settings> =
+                grid.iter().copied().filter(|settings| families.contains(&family(settings))).collect();
             if let Some(model) = self.run(&stage2) {
                 return Ok((Some(model), Vec::new()));
             }
@@ -909,16 +779,16 @@ impl Search<'_> {
     fn try_hints(&mut self, hints: &[Model]) -> Result<Option<Model>> {
         let count = to_i64(hints.len());
         for (i, hint) in hints.iter().enumerate() {
-            if let Entry::Vacant(slot) = self.scored.entry(hint.params) {
+            if let Entry::Vacant(slot) = self.scored.entry(hint.settings) {
                 self.tried += 1;
-                match score_bare(self.data, self.target, &self.guesses, hint.params) {
+                match score_bare(self.data, self.target, &self.guesses, hint.settings) {
                     Outcome::Exact(model) => return Ok(Some(model)),
                     Outcome::Score(got, guess) => {
-                        slot.insert(Scored { neg: -got, order: -count + to_i64(i), bare: hint.params, guess });
+                        slot.insert(Scored { neg: -got, order: -count + to_i64(i), bare: hint.settings, guess });
                     }
                 }
             }
-            if let Some(fitted) = fit(self.data, self.target, &hint.params)? {
+            if let Some(fitted) = fit(self.data, self.target, &hint.settings)? {
                 return Ok(Some(fitted));
             }
         }
@@ -934,10 +804,13 @@ impl Search<'_> {
         clippy::unwrap_in_result,
         reason = "Only what comes after an exact candidate is skipped"
     )]
-    fn run(&mut self, list: &[Params]) -> Option<Model> {
-        let mut seen: HashSet<Params> = HashSet::new();
-        let todo: Vec<Params> =
-            list.iter().copied().filter(|params| !self.scored.contains_key(params) && seen.insert(*params)).collect();
+    fn run(&mut self, list: &[Settings]) -> Option<Model> {
+        let mut seen: HashSet<Settings> = HashSet::new();
+        let todo: Vec<Settings> = list
+            .iter()
+            .copied()
+            .filter(|settings| !self.scored.contains_key(settings) && seen.insert(*settings))
+            .collect();
         let stop = AtomicUsize::new(usize::MAX);
         let outs = threads::parallel_n(todo.len(), self.threads, |index| {
             if index > stop.load(atomic::Ordering::Relaxed) {
@@ -970,7 +843,7 @@ impl Search<'_> {
     }
 
     /// The settings, window size aside, of the best candidates.
-    fn best_families(&self) -> Vec<Family> {
+    fn best_families(&self) -> Vec<Settings> {
         let mut families = Vec::new();
         for entry in self.ranked() {
             let found = family(&entry.bare);
@@ -998,7 +871,7 @@ impl Search<'_> {
             let (batch, later) = rest.split_at((need - distinct.len()).min(rest.len()));
             rest = later;
             let models: Vec<Model> =
-                batch.iter().map(|entry| Model { params: entry.bare, events: entry.guess.clone() }).collect();
+                batch.iter().map(|entry| Model { settings: entry.bare, events: entry.guess.clone() }).collect();
             let digests = threads::parallel_n(models.len(), self.threads, |index| {
                 compress(self.data, &models[index]).map(|bytes| util::sha256(&bytes))
             });
@@ -1014,11 +887,11 @@ impl Search<'_> {
     /// Fits the best candidates all at once; the first success in rank order wins.
     #[expect(clippy::indexing_slicing, reason = "The jobs are numbered by the list they index")]
     fn fit_best(&mut self, distinct: &[(i64, Model)]) -> Result<Option<Model>> {
-        let fits: Vec<Params> = distinct
+        let fits: Vec<Settings> = distinct
             .iter()
             .take(FIT_CANDIDATES)
             .take_while(|candidate| candidate.0 != 0)
-            .map(|candidate| candidate.1.params)
+            .map(|candidate| candidate.1.settings)
             .collect();
         let results = threads::parallel_n(fits.len(), self.threads, |index| fit(self.data, self.target, &fits[index]));
         for result in results {
@@ -1031,12 +904,9 @@ impl Search<'_> {
     }
 }
 
-/// Engine, level, memLevel and strategy: parameters without the window size.
-type Family = (Engine, i32, i32, i32);
-
-/// The family these parameters belong to.
-fn family(params: &Params) -> Family {
-    (params.engine, params.level, params.memlevel, params.strategy)
+/// The settings without the window size: with the same one in its place.
+fn family(settings: &Settings) -> Settings {
+    Settings { wbits: 15, ..*settings }
 }
 
 #[cfg(test)]

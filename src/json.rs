@@ -74,7 +74,7 @@ struct Parser<'text> {
 impl Parser<'_> {
     /// An error that names the current position.
     fn err(&self, what: &str) -> Error {
-        Error(format!("JSON: {what} at byte {}", self.i))
+        Error::new(format!("JSON: {what} at byte {}", self.i))
     }
     /// Step over white space.
     fn space(&mut self) {

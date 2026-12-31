@@ -7,8 +7,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose;
 
 use crate::compression::breaks::Breaks;
-use crate::document::pointer::{
-    Entry, FIELD_KEYS, ORIGINAL_PROFILE, POINTER_MAGIC, POINTER_NOTICE, VERSION, format_version, is_safe, perr,
+use crate::pointer::{
+    DataDescriptor, Entry, FIELD_KEYS, MainProfile, POINTER_MAGIC, POINTER_NOTICE, Pointer, Recipe, format_version,
+    is_safe, perr,
 };
 use crate::util::{Result, best_effort};
 
@@ -63,8 +64,11 @@ pub fn encode_b64(bytes: &[u8]) -> String {
 
 /// The entry's header fields as text, in the order of `FIELD_KEYS`.
 fn field_values(entry: &Entry) -> [String; 15] {
-    let policy = &entry.policy;
-    let dd = if policy.use_data_descriptor { if policy.dd_has_signature { 2 } else { 1 } } else { 0 };
+    let descriptor = match entry.descriptor {
+        DataDescriptor::None => "0",
+        DataDescriptor::Bare => "1",
+        DataDescriptor::Signed => "2",
+    };
     [
         entry.lfh.version_needed.to_string(),
         entry.lfh.flags.to_string(),
@@ -77,7 +81,7 @@ fn field_values(entry: &Entry) -> [String; 15] {
         entry.cd.dos_date.to_string(),
         entry.cd.internal_attr.to_string(),
         entry.cd.external_attr.to_string(),
-        dd.to_string(),
+        descriptor.to_owned(),
         encode_bytes(&entry.lfh.extra),
         encode_bytes(&entry.cd.extra),
         encode_bytes(&entry.cd.comment),
@@ -129,69 +133,58 @@ fn entry_line(entry: &Entry, row: &[String; 15], defaults: &[&str; 15]) -> Resul
             parts.push(format!("{key}={value}"));
         }
     }
-    let policy = &entry.policy;
-    if let Some(own) = &policy.profile {
-        parts.push(format!("profile={own}"));
+    match &entry.recipe {
+        Recipe::Profile { own, breaks } => {
+            if let Some(profile) = own {
+                parts.push(format!("profile={profile}"));
+            }
+            match breaks {
+                Breaks::None => {}
+                Breaks::FullFlushes(offsets) => parts.push(format!("flush={}", encode_gaps(offsets))),
+                Breaks::BlockEnds(offsets) => parts.push(format!("breaks={}", encode_gaps(offsets))),
+            }
+        }
+        Recipe::Preflate(corrections) => parts.push(format!("preflate={}", encode_b64(corrections))),
+        Recipe::Model { model, residual } => {
+            parts.push(format!("deflate={}", model.settings));
+            if !model.events.is_empty() {
+                parts.push(format!("events={}", model.events_text()));
+            }
+            if *residual {
+                parts.push("residual=1".to_owned());
+            }
+        }
+        Recipe::Opaque => parts.push("opaque=1".to_owned()),
     }
-    match &policy.breaks {
-        Breaks::None => {}
-        Breaks::FullFlushes(offsets) => parts.push(format!("flush={}", encode_gaps(offsets))),
-        Breaks::BlockEnds(offsets) => parts.push(format!("breaks={}", encode_gaps(offsets))),
-    }
-    if let Some(corrections) = &policy.preflate {
-        parts.push(format!("preflate={}", encode_b64(corrections)));
-    }
-    if let Some(deflate) = &policy.deflate {
-        parts.push(format!("deflate={deflate}"));
-    }
-    if !policy.events.is_empty() {
-        parts.push(format!("events={}", policy.events));
-    }
-    if policy.residual {
-        parts.push("residual=1".to_owned());
-    }
-    if policy.opaque {
-        parts.push("opaque=1".to_owned());
-    }
-    if let Some(part) = policy.part {
+    if let Some(part) = entry.part {
         parts.push(format!("part={part}"));
     }
     Ok(format!("ENTRY {}", parts.join(" ")))
 }
 
-/// The pointer text. `profile` is a profile's description, `FALLBACK_PROFILE` or
-/// `ORIGINAL_PROFILE`; `fallback` names the tool that made preflate corrections.
-/// What may stand together is `parse`'s to say: clean reads back every pointer
-/// it writes.
-pub fn write(
-    tree_oid: &str,
-    doc_hash: &str,
-    profile: &str,
-    entries: &[Entry],
-    fallback: Option<&str>,
-    archive_comment: &[u8],
-    layout: bool,
-) -> Result<String> {
+/// The text of a pointer. What may stand together is `parse`'s to say: clean
+/// reads back every pointer it writes.
+pub fn write(pointer: &Pointer) -> Result<String> {
     let mut lines = vec![
         format!("{POINTER_MAGIC} {POINTER_NOTICE}"),
-        format!("VERSION {}", format_version(VERSION)),
-        format!("TREE {tree_oid}"),
-        format!("HASH {doc_hash}"),
-        format!("PROFILE {profile}"),
+        format!("VERSION {}", format_version(pointer.version)),
+        format!("TREE {}", pointer.tree),
+        format!("HASH {}", pointer.hash),
+        format!("PROFILE {}", pointer.profile),
     ];
-    if profile != ORIGINAL_PROFILE {
-        if let Some(tool) = fallback {
+    if pointer.profile != MainProfile::Original {
+        if let Some(tool) = &pointer.fallback {
             lines.push(format!("FALLBACK {tool}"));
         }
-        if !archive_comment.is_empty() || layout {
-            lines.push(archive_line(archive_comment, layout));
+        if !pointer.archive_comment.is_empty() || pointer.layout {
+            lines.push(archive_line(&pointer.archive_comment, pointer.layout));
         }
-        let rows: Vec<[String; 15]> = entries.iter().map(field_values).collect();
+        let rows: Vec<[String; 15]> = pointer.entries.iter().map(field_values).collect();
         let defaults = default_values(&rows);
         let fields: Vec<String> =
             FIELD_KEYS.iter().zip(defaults).map(|(key, value)| format!("{key}={value}")).collect();
         lines.push(format!("DEFAULTS {}", fields.join(" ")));
-        for (entry, row) in entries.iter().zip(&rows) {
+        for (entry, row) in pointer.entries.iter().zip(&rows) {
             lines.push(entry_line(entry, row, &defaults)?);
         }
     }

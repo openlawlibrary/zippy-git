@@ -18,7 +18,7 @@ pub fn checkout(paths: &[String]) -> Result<i32> {
     if git::run(&["config", "filter.zippy.process"], None).1.trim().is_empty()
         && git::run(&["config", "filter.zippy.smudge"], None).1.trim().is_empty()
     {
-        return Err(Error("the zippy filter is not configured; run 'git zippy install'".into()));
+        return Err(Error::new("the zippy filter is not configured; run 'git zippy install'".into()));
     }
     let cwd = env::current_dir().ok();
     let found = track::pointer_files(&repo, paths, cwd.as_deref())?;
@@ -27,7 +27,7 @@ pub fn checkout(paths: &[String]) -> Result<i32> {
             let mut args = vec!["ls-files", "--"];
             args.extend(paths.iter().map(String::as_str));
             if git::run(&args, None).1.trim().is_empty() {
-                return Err(Error("no tracked file matches the path(s) given".into()));
+                return Err(Error::new("no tracked file matches the path(s) given".into()));
             }
         }
         println!("no pointer files to restore");

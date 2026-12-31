@@ -37,6 +37,6 @@ fn every_value_and_every_mistake() {
         ("\"a\nb\"", "control character"),
         ("[", "expected a value"),
     ] {
-        assert!(parse(bad).unwrap_err().0.contains(why), "{bad}");
+        assert!(parse(bad).unwrap_err().message.contains(why), "{bad}");
     }
 }

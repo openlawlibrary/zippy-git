@@ -1,9 +1,9 @@
 use std::{env, fs, process};
 
-use super::archive::{Item, SIG_EOCD64, SIG_EOCD64_LOC, U16_MAX, U32_MAX, locate, read_entries};
+use super::archive::{EndRecord, Item, SIG_EOCD64, SIG_EOCD64_LOC, U16_MAX, U32_MAX, locate, read_entries};
 use super::tree::split_matches_at;
 use super::*;
-use crate::document::ziplayout::{SIG_CFH, SIG_EOCD, SIG_LFH};
+use crate::document::zip_writer::{SIG_CFH, SIG_EOCD, SIG_LFH};
 use crate::git::{MODE_FILE, MODE_TREE};
 use crate::limits;
 use crate::num::{to_u64, to_usize};
@@ -45,9 +45,13 @@ fn end_record(z: &mut Vec<u8>, entries: u64, size: u64, start: u64) {
     }
 }
 
+/// An end record with nothing before the zip.
+fn directory(at: usize, size: usize) -> EndRecord<'static> {
+    EndRecord { directory_at: to_u64(at), directory_size: to_u64(size), comment: b"", base: 0 }
+}
+
 fn read(z: &[u8]) -> Result<Vec<Item<'_>>> {
-    let (start, size, _, base) = locate(z)?;
-    read_entries(z, start, size, base)
+    read_entries(z, &locate(z)?)
 }
 
 /// The sizes and the offset of an entry in its zip64 extra field, and the
@@ -88,7 +92,7 @@ fn a_damaged_directory_is_an_error() {
         (z, to_usize(start))
     };
     let fails = |z: &[u8], why: &str| {
-        let message = read(z).map(|_| ()).unwrap_err().0;
+        let message = read(z).map(|_| ()).unwrap_err().message;
         assert!(message.contains(why), "{message:?} does not say {why:?}");
     };
     assert_eq!(read(&whole(4, 0).0).unwrap().len(), 1);
@@ -97,10 +101,10 @@ fn a_damaged_directory_is_an_error() {
     let (mut z, start) = whole(4, 0);
     // a second directory line is announced: other bytes are there
     z.extend([0; 60]);
-    let more = read_entries(&z, to_u64(start), 48, 0).map(|_| ()).unwrap_err().0;
+    let more = read_entries(&z, &directory(start, 48)).map(|_| ()).unwrap_err().message;
     assert!(more.contains("Invalid CFH signature"), "{more}");
     z.truncate(start + 20);
-    assert!(read_entries(&z, to_u64(start), 47, 0).map(|_| ()).unwrap_err().0.contains("cut short"));
+    assert!(read_entries(&z, &directory(start, 47)).map(|_| ()).unwrap_err().message.contains("cut short"));
     // the entry's own header says more than the file holds
     let (mut long, _) = whole(4, 0);
     long[18..22].copy_from_slice(&5000_u32.to_le_bytes());
@@ -110,16 +114,16 @@ fn a_damaged_directory_is_an_error() {
 #[test]
 fn a_document_has_a_most_of_entries() {
     let mut z = Vec::new();
-    let mut directory = Vec::new();
+    let mut lines = Vec::new();
     for _ in 0..=limits::MAX_ENTRIES {
         let (one, start) = one_entry(4, to_u64(z.len()), b"");
         z.extend(&one[..to_usize(start)]);
-        directory.extend(&one[to_usize(start)..]);
+        lines.extend(&one[to_usize(start)..]);
     }
-    let start = to_u64(z.len());
-    z.extend(&directory);
-    let err = read_entries(&z, start, to_u64(directory.len()), 0).map(|_| ()).unwrap_err();
-    assert!(err.0.contains("more than 65534 entries"), "{err}");
+    let start = z.len();
+    z.extend(&lines);
+    let err = read_entries(&z, &directory(start, lines.len())).map(|_| ()).unwrap_err();
+    assert!(err.message.contains("more than 65534 entries"), "{err}");
 }
 
 #[test]
@@ -133,7 +137,7 @@ fn a_name_is_a_part_or_a_folder() {
     };
     write(&["a/b", "a/c"], &["d"]).unwrap();
     for (names, dirs) in [(&["a", "a/b"][..], &[][..]), (&["a"], &["a"])] {
-        assert!(write(names, dirs).unwrap_err().0.contains("a part and a folder share a name"));
+        assert!(write(names, dirs).unwrap_err().message.contains("a part and a folder share a name"));
     }
     fs::remove_dir_all(&dir).unwrap();
 }

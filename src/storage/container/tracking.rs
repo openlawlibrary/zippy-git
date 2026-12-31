@@ -8,9 +8,8 @@ use std::path::PathBuf;
 use git2::{Commit, ObjectType, Oid, Repository};
 
 use crate::storage::container::REF;
-use crate::storage::container::refs::{Tips, cas, ref_names, retry, signature, zippy_dir};
-use crate::storage::container::sha1::sha1_hex;
-use crate::storage::container::trees::{commit_at, contains, merged, tree_of, with_trees};
+use crate::storage::container::refs::{Next, Tip, move_ref, ref_names, zippy_dir};
+use crate::storage::container::trees::{commit_at, contains, exists, is_tree, merged, tree_of, with_trees};
 use crate::util::{self, Error, Result};
 
 /// The ref that keeps the container last fetched from or pushed to `remote`, a
@@ -22,7 +21,9 @@ pub fn tracking_ref(remote: &str) -> String {
     if simple && git2::Reference::is_valid_name(&named) {
         return named;
     }
-    format!("refs/zippy-remotes/url-{:.12}/parts", sha1_hex(remote.as_bytes()))
+    let hash =
+        Oid::hash_object(ObjectType::Blob, remote.as_bytes()).map_or_else(|_err| String::new(), |id| id.to_string());
+    format!("refs/zippy-remotes/url-{hash:.12}/parts")
 }
 
 /// Remote containers fetched into refs/zippy-remotes/*/parts, origin first.
@@ -40,40 +41,28 @@ pub fn tracking_commits(repo: &Repository) -> Result<Vec<Commit<'_>>> {
 /// parts tree it has published or seen in a remote's container; how many
 /// were new. The ref is never pushed: each remote gets a container built
 /// for it (`publish`).
-pub fn hold(repo: &Repository, oids: &[String]) -> Result<usize> {
-    for oid in oids {
-        let id = Oid::from_str(oid).map_err(|_err| Error(format!("parts tree {oid} is not in this repository")))?;
-        let obj =
-            repo.find_object(id, None).map_err(|_err| Error(format!("parts tree {oid} is not in this repository")))?;
-        if obj.kind() != Some(ObjectType::Tree) {
-            return Err(Error(format!("{oid} is not a parts tree")));
+pub fn hold(repo: &Repository, oids: &[Oid]) -> Result<usize> {
+    for &oid in oids {
+        if !exists(repo, oid) {
+            return Err(Error::new(format!("parts tree {oid} is not in this repository")));
+        }
+        if !is_tree(repo, oid) {
+            return Err(Error::new(format!("{oid} is not a parts tree")));
         }
     }
-    retry(REF, || {
-        let current = commit_at(repo, REF);
-        let base = tree_of(current.as_ref())?;
-        let Some(new_tree) = with_trees(repo, base.as_ref(), oids)? else { return Ok(Some(0)) };
-        let uniq: BTreeSet<&String> = oids.iter().collect();
-        let n = uniq.iter().filter(|oid| !contains(base.as_ref(), oid)).count();
-        if set_held(repo, current.as_ref(), new_tree)? {
-            return Ok(Some(n));
-        }
-        Ok(None)
+    move_ref(repo, REF, HELD_MESSAGE, |current| {
+        let base = tree_of(current)?;
+        let new =
+            oids.iter().collect::<BTreeSet<_>>().into_iter().filter(|&&oid| !contains(base.as_ref(), oid)).count();
+        Ok((with_trees(repo, base.as_ref(), oids)?.map_or(Next::Same, Next::OnTop), new))
     })
 }
 
-/// Move refs/zippy/parts to a commit of `tree` on top of `current`.
-fn set_held(repo: &Repository, current: Option<&Commit>, tree_id: Oid) -> Result<bool> {
-    let sig = signature(repo)?;
-    let tree = repo.find_tree(tree_id)?;
-    let parents: Vec<&Commit> = current.into_iter().collect();
-    let commit = repo.commit(None, &sig, &sig, "zippy parts\n", &tree, &parents)?;
-    let old = current.map(|before| before.id().to_string());
-    Ok(cas(repo, REF, Some(&commit.to_string()), old.as_deref()))
-}
+/// The message of the commits of a container.
+pub const HELD_MESSAGE: &str = "zippy parts";
 
 /// The containers fetched from remotes, by tracking ref, in the order of their names.
-pub fn tracking_tips(repo: &Repository) -> Result<Tips> {
+pub fn tracking_tips(repo: &Repository) -> Result<Vec<Tip>> {
     let mut refs: Vec<String> = repo
         .references_glob("refs/zippy-remotes/*/parts")?
         .filter_map(|result| {
@@ -82,7 +71,10 @@ pub fn tracking_tips(repo: &Repository) -> Result<Tips> {
         })
         .collect();
     refs.sort();
-    Ok(refs.into_iter().filter_map(|refname| commit_at(repo, &refname).map(|commit| (refname, commit.id()))).collect())
+    Ok(refs
+        .into_iter()
+        .filter_map(|refname| commit_at(repo, &refname).map(|commit| Tip { commit: commit.id(), refname }))
+        .collect())
 }
 
 /// Past values of one tracking ref folded at a time (the newest ones; a
@@ -101,81 +93,85 @@ pub fn keep_log(repo: &Repository, name: &str) {
     }
 }
 
+/// The log of a tracking ref, as it was when it was read.
+struct RefLog {
+    /// the file
+    path: PathBuf,
+    /// its content
+    text: String,
+}
+
+impl RefLog {
+    /// The log of `refname`, when it has one with something in it.
+    fn read(repo: &Repository, refname: &str) -> Option<RefLog> {
+        let path = repo.commondir().join("logs").join(refname);
+        path.metadata().ok().filter(|meta| meta.len() > 0)?;
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        Some(RefLog { path, text })
+    }
+
+    /// What the ref pointed at before, the newest first.
+    fn past(&self) -> impl Iterator<Item = Oid> {
+        let old = |line: &str| Oid::from_str(line.split(' ').nth(1)?).ok().filter(|oid| !oid.is_zero());
+        self.text.lines().rev().take(MAX_PAST_TIPS).filter_map(old)
+    }
+
+    /// Empties the file, unless a fetch added a line meanwhile: that is folded
+    /// next time. Emptied, not removed: git logs a ref outside refs/heads and
+    /// refs/remotes only while its log file exists.
+    fn clear(&self) {
+        if fs::read_to_string(&self.path).is_ok_and(|now| now == self.text) {
+            util::best_effort(OpenOptions::new().write(true).truncate(true).open(&self.path));
+        }
+    }
+}
+
 /// Copy what the fetched remote containers hold into refs/zippy/parts. A
 /// remote can replace its container with a smaller one, and the next fetch
 /// then moves the ref that tracks it; the versions this clone was sent stay
 /// held here. Runs where zippy runs anyway (hooks, sync, before its own
 /// fetches) and does nothing when no tracking ref moved since the last time.
 pub fn fold_tracking(repo: &Repository) -> Result<()> {
-    let mut tips = tracking_tips(repo)?;
+    let tips = tracking_tips(repo)?;
     if tips.is_empty() {
         return Ok(());
     }
-    let state = tips.iter().map(|(refname, oid)| format!("{refname} {oid}\n")).collect::<Vec<_>>().concat();
-    let folder = zippy_dir(repo);
-    let file = folder.join("folded");
     // A plain 'git fetch' moves a tracking ref without zippy running, and
     // two of them in a row would leave the container in between unheld. Set
     // up keeps a ref log for these refs (`setup::add_refspecs`): every
     // container the ref has named since the last fold is folded.
-    let logs: Vec<PathBuf> = tips
-        .iter()
-        .map(|(refname, _)| repo.commondir().join("logs").join(refname))
-        .filter(|path| path.metadata().is_ok_and(|meta| meta.len() > 0))
-        .collect();
+    let logs: Vec<RefLog> = tips.iter().filter_map(|tip| RefLog::read(repo, &tip.refname)).collect();
     // armed again for a tracking ref that has no log (a new remote, a ref
     // deleted and fetched again)
-    for (refname, _) in &tips {
-        keep_log(repo, refname);
+    for tip in &tips {
+        keep_log(repo, &tip.refname);
     }
-    let mut read: Vec<String> = Vec::new();
-    for log in &logs {
-        let text = fs::read_to_string(log).unwrap_or_default();
-        read.push(text.clone());
-        for line in text.lines().rev().take(MAX_PAST_TIPS) {
-            let past = line.split(' ').nth(1).and_then(|old| Oid::from_str(old).ok());
-            if let Some(oid) = past.filter(|oid| !oid.is_zero() && !tips.iter().any(|(_, tip)| tip == oid)) {
-                tips.push((String::new(), oid));
-            }
-        }
-    }
+    let state = tips.iter().map(|tip| format!("{} {}\n", tip.refname, tip.commit)).collect::<Vec<_>>().concat();
+    let file = zippy_dir(repo).join("folded");
     if logs.is_empty() && fs::read_to_string(&file).is_ok_and(|text| text == state) {
         return Ok(());
     }
-    retry(REF, || {
-        let current = commit_at(repo, REF);
-        let mut acc = tree_of(current.as_ref())?;
-        let mut added = None;
-        for (_, tip) in &tips {
+    let mut containers: Vec<Oid> = tips.iter().map(|tip| tip.commit).collect();
+    for past in logs.iter().flat_map(RefLog::past) {
+        if !containers.contains(&past) {
+            containers.push(past);
+        }
+    }
+    move_ref(repo, REF, HELD_MESSAGE, |current| {
+        let mut all = tree_of(current)?;
+        let mut next = Next::Same;
+        for id in &containers {
             // a past value may be a tag of a container
-            let Ok(theirs) = repo
-                .find_object(*tip, None)
-                .and_then(|object| object.peel_to_commit())
-                .and_then(|commit| commit.tree())
-            else {
-                continue;
-            };
-            if let Some(id) = merged(repo, acc.as_ref(), &theirs)? {
-                acc = Some(repo.find_tree(id)?);
-                added = Some(id);
+            let commit = repo.find_object(*id, None).and_then(|object| object.peel_to_commit());
+            let Ok(theirs) = commit.and_then(|container| container.tree()) else { continue };
+            if let Some(tree) = merged(repo, all.as_ref(), &theirs)? {
+                all = Some(repo.find_tree(tree)?);
+                next = Next::OnTop(tree);
             }
         }
-        let done = match added {
-            Some(tree_id) => set_held(repo, current.as_ref(), tree_id)?,
-            None => true,
-        };
-        if done {
-            util::best_effort(fs::create_dir_all(&folder).and_then(|()| fs::write(&file, &state)));
-            for (log, was) in logs.iter().zip(&read) {
-                // emptied, not removed: git logs a ref outside refs/heads and
-                // refs/remotes only while its log file exists. Not emptied
-                // when a fetch added a line meanwhile: folded next time.
-                if fs::read_to_string(log).is_ok_and(|now| &now == was) {
-                    util::best_effort(OpenOptions::new().write(true).truncate(true).open(log));
-                }
-            }
-            return Ok(Some(()));
-        }
-        Ok(None)
-    })
+        Ok((next, ()))
+    })?;
+    util::best_effort(fs::create_dir_all(zippy_dir(repo)).and_then(|()| fs::write(&file, &state)));
+    logs.iter().for_each(RefLog::clear);
+    Ok(())
 }

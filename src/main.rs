@@ -38,6 +38,7 @@
 #![allow(clippy::separated_literal_suffix, reason = "Its opposite, unseparated_literal_suffix, is on")]
 #![allow(clippy::single_call_fn, reason = "Long functions are split into named steps")]
 #![allow(clippy::std_instead_of_alloc, clippy::std_instead_of_core, reason = "The program needs std anyway")]
+#![allow(clippy::unneeded_field_pattern, reason = "Its opposite, rest_pattern_accessible_field, is on")]
 
 // Everything the program prints goes through text::emit, which makes control
 // characters visible: names and text from a repository (file names, pointer
@@ -76,6 +77,7 @@ mod limits;
 mod log;
 mod memory;
 mod num;
+mod pointer;
 mod storage;
 mod text;
 mod threads;

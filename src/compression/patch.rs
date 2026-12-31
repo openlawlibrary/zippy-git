@@ -34,7 +34,7 @@ pub fn read_varint(buf: &[u8], mut i: usize) -> Result<(u64, usize)> {
     let mut shift = 0_u32;
     loop {
         let Some(&byte) = buf.get(i) else {
-            return Err(Error("truncated residual".into()));
+            return Err(Error::new("truncated residual".into()));
         };
         i += 1;
         if shift < 64 {
@@ -103,7 +103,7 @@ pub fn make_patch(have: &[u8], want: &[u8]) -> Vec<u8> {
 /// What `make_patch` or `diff_patch` was given as `want`, from the same `have` and the patch.
 pub fn apply_patch(have: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
     if !patch.starts_with(PATCH_MAGIC) {
-        return Err(Error("not a zippy residual".into()));
+        return Err(Error::new("not a zippy residual".into()));
     }
     let mut out = Vec::with_capacity(have.len() + 64);
     let mut i = PATCH_MAGIC.len();
@@ -116,14 +116,14 @@ pub fn apply_patch(have: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
             let (length, start) = read_varint(patch, after_tag)?;
             let inserted = start.checked_add(to_usize(length)).and_then(|end| patch.get(start..end));
             let (Some(skipped), Some(new)) = (passed, inserted) else {
-                return Err(Error("residual runs past its data".into()));
+                return Err(Error::new("residual runs past its data".into()));
             };
             out.extend_from_slice(new);
             i = start + new.len();
             src += skipped.len();
         } else {
             let Some(copied) = passed else {
-                return Err(Error("residual copies past the model's output".into()));
+                return Err(Error::new("residual copies past the model's output".into()));
             };
             out.extend_from_slice(copied);
             i = after_tag;
@@ -131,7 +131,7 @@ pub fn apply_patch(have: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
         }
     }
     if src != have.len() {
-        return Err(Error("residual does not use the whole model output".into()));
+        return Err(Error::new("residual does not use the whole model output".into()));
     }
     Ok(out)
 }

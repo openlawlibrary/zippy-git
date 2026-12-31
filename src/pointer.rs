@@ -5,10 +5,17 @@
 mod parse;
 mod write;
 
-pub use parse::{parse, unknown_profile};
+pub use parse::{parse, parse_main_profile};
 pub use write::write;
 
+use std::fmt;
+
+use git2::Oid;
+
 use crate::compression::breaks::Breaks;
+use crate::compression::profiles::Profile;
+use crate::compression::settings::Model;
+use crate::git;
 use crate::limits;
 use crate::util::Error;
 
@@ -25,18 +32,29 @@ pub const VERSION: (u64, u64) = (1, 0);
 /// The first major version that was released.
 pub const OLDEST_MAJOR: u64 = 1;
 
-/// How a reason starts when the pointer is one this build cannot read as it
-/// is written (a profile given by name, as builds before 1.0 was final did).
-pub const OTHER_FORMAT: &str = "pointer of another format";
-
-/// What to do about such a pointer; printed once after the reasons.
+/// What to do about an `ErrorKind::OtherFormat`; printed once after the reasons.
 pub const OTHER_FORMAT_HINT: &str = "A pointer of another format was written by an earlier build. To rewrite it: check the document out with the build that wrote the pointer (or put a copy of the document at its path), then run with this build: git add --renormalize -- <path>";
 
-/// Stands on the PROFILE line when no profile rebuilds the parts.
-pub const FALLBACK_PROFILE: &str = "fallback";
+/// What the PROFILE line says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainProfile {
+    /// `original`: the document is stored whole, not unpacked.
+    Original,
+    /// `fallback`: no profile rebuilds the parts, each entry says itself how it was compressed.
+    Fallback,
+    /// The compressor of every part whose entry says nothing else.
+    Known(Profile),
+}
 
-/// Stands on the PROFILE line when the document is stored whole, not unpacked.
-pub const ORIGINAL_PROFILE: &str = "original";
+impl fmt::Display for MainProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MainProfile::Original => f.write_str("original"),
+            MainProfile::Fallback => f.write_str("fallback"),
+            MainProfile::Known(profile) => profile.fmt(f),
+        }
+    }
+}
 
 /// What an entry's local header says: the one in front of its data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -76,30 +94,47 @@ pub struct Cd {
     pub comment: Vec<u8>,
 }
 
+/// What stands after an entry's data: its checksum and sizes, for programs
+/// that did not know them when they wrote the header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DataDescriptor {
+    /// Nothing; the header has them.
+    #[default]
+    None,
+    /// The numbers alone.
+    Bare,
+    /// The numbers after a signature, which zip leaves optional.
+    Signed,
+}
+
 /// How to get an entry's stored bytes back from its plain ones.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "Each is a fact of its own that the ENTRY line states")]
-pub struct Policy {
-    /// Checksum and sizes stand after the data.
-    pub use_data_descriptor: bool,
-    /// That descriptor begins with its signature, which zip leaves optional.
-    pub dd_has_signature: bool,
-    /// Where the compressor was interrupted.
-    pub breaks: Breaks,
-    /// Corrections from which preflate-rs rebuilds the stream.
-    pub preflate: Option<Vec<u8>>,
-    /// The part's own profile, when it is not the PROFILE line's.
-    pub profile: Option<String>,
-    /// Parameters of the compressor that was deduced for this part.
-    pub deflate: Option<String>,
-    /// Where that compressor flushed, and how; empty when it did not.
-    pub events: String,
-    /// The compressor comes close only: a patch in the parts tree does the rest.
-    pub residual: bool,
-    /// The entry's position, when its name cannot be a path in the parts tree.
-    pub part: Option<usize>,
-    /// The entry could not be unpacked; the parts tree has its stored bytes.
-    pub opaque: bool,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recipe {
+    /// Compress them with a profile.
+    Profile {
+        /// the part's own profile, when it is not the PROFILE line's
+        own: Option<Profile>,
+        /// where the compressor was interrupted
+        breaks: Breaks,
+    },
+    /// Compress them with a compressor that was deduced for this part.
+    Model {
+        /// that compressor
+        model: Model,
+        /// it comes close only: a patch in the parts tree does the rest
+        residual: bool,
+    },
+    /// Let preflate-rs rebuild the stream from these corrections.
+    Preflate(Vec<u8>),
+    /// Take them from the parts tree: the entry could not be unpacked.
+    Opaque,
+}
+
+impl Default for Recipe {
+    /// The PROFILE line's compressor, never interrupted; also for a part that is not compressed.
+    fn default() -> Self {
+        Recipe::Profile { own: None, breaks: Breaks::None }
+    }
 }
 
 /// One entry of the zip.
@@ -115,8 +150,12 @@ pub struct Entry {
     pub lfh: Lfh,
     /// The record at the end of the zip.
     pub cd: Cd,
+    /// What follows the data.
+    pub descriptor: DataDescriptor,
     /// How to rebuild the data.
-    pub policy: Policy,
+    pub recipe: Recipe,
+    /// The entry's position, when its name cannot be a path in the parts tree.
+    pub part: Option<usize>,
 }
 
 /// All that a pointer says.
@@ -125,11 +164,11 @@ pub struct Pointer {
     /// Major and minor version of the format it is written in.
     pub version: (u64, u64),
     /// Id of the git tree that holds the unpacked parts.
-    pub tree: String,
+    pub tree: Oid,
     /// SHA-256 of the document, in hex.
     pub hash: String,
-    /// The profile most parts use, `FALLBACK_PROFILE` or `ORIGINAL_PROFILE`.
-    pub profile: String,
+    /// The PROFILE line.
+    pub profile: MainProfile,
     /// The entries, in the order of the zip.
     pub entries: Vec<Entry>,
     /// Name and version of the tool that made the preflate corrections.
@@ -140,6 +179,22 @@ pub struct Pointer {
     pub layout: bool,
 }
 
+impl Pointer {
+    /// The pointer of a document that is stored whole in `tree`.
+    pub fn original(tree: Oid, hash: String) -> Pointer {
+        Pointer {
+            version: VERSION,
+            tree,
+            hash,
+            profile: MainProfile::Original,
+            entries: Vec::new(),
+            fallback: None,
+            archive_comment: Vec::new(),
+            layout: false,
+        }
+    }
+}
+
 /// The names of the header fields, in the order in which DEFAULTS lists them.
 pub const FIELD_KEYS: [&str; 15] = [
     "ver", "flags", "method", "time", "date", "made", "cdver", "cdtime", "cddate", "iattr", "eattr", "dd", "lextra",
@@ -148,7 +203,7 @@ pub const FIELD_KEYS: [&str; 15] = [
 
 /// An error with this message.
 pub fn perr<S: Into<String>>(msg: S) -> Error {
-    Error(msg.into())
+    Error::new(msg.into())
 }
 
 /// A version as the VERSION line has it.
@@ -166,13 +221,18 @@ pub fn is_pointer(data: &[u8]) -> bool {
     data.starts_with(POINTER_MAGIC.as_bytes())
 }
 
-/// The TREE line of a pointer, without parsing the rest.
-pub fn tree_of_pointer(data: &[u8]) -> Option<String> {
+/// The text of a pointer's TREE line, without parsing the rest.
+pub fn tree_line(data: &[u8]) -> Option<String> {
     if data.len() > limits::MAX_POINTER_BYTES || !is_pointer(data) {
         return None;
     }
     let text = String::from_utf8_lossy(data);
     text.lines().take(8).find_map(|line| line.strip_prefix("TREE ")).map(|oid| oid.trim().to_owned())
+}
+
+/// The parts tree a pointer names, without parsing the rest.
+pub fn tree_of_pointer(data: &[u8]) -> Option<Oid> {
+    git::full_oid(&tree_line(data)?)
 }
 
 #[cfg(test)]

@@ -5,9 +5,9 @@ use std::path::Path;
 
 use super::{VERSION, repo_dir};
 use crate::compression::{preflate, profiles, zlib};
-use crate::document::pointer;
 use crate::git;
 use crate::integration::{setup, track};
+use crate::pointer;
 use crate::storage::container;
 use crate::text;
 
@@ -114,7 +114,7 @@ pub fn profiles() -> i32 {
     println!("PROFILE / profile= is <engine>-<level>-<memLevel>-<windowBits>-<strategy>[+tune<a.b.c.d>][+sync|+full]");
     println!();
     for profile in profiles::table() {
-        println!("{:<36} {}", profile.listed_spec, profile.name);
+        println!("{:<36} {}", profile.to_string(), profile.name);
     }
     println!();
     println!("A pointer holds only the left column; the name is a label for people.");

@@ -5,8 +5,7 @@ fn table_loads_and_every_profile_has_one_text() {
     let profiles = table();
     assert!(profiles.len() >= 16);
     for profile in profiles {
-        assert_eq!(profile.spec(), profile.listed_spec);
-        let back = parse_spec(&profile.spec()).unwrap();
+        let back = parse_spec(&profile.to_string()).unwrap();
         assert_eq!(back, *profile, "{}", profile.name);
     }
 }
@@ -20,7 +19,7 @@ fn specs_have_one_spelling() {
         "zlib-3-5-12-2+tune0.0.1.1",
         "zlib-9-9-15-0+tune258.258.258.4096",
     ] {
-        assert_eq!(parse_spec(good).unwrap().spec(), good);
+        assert_eq!(parse_spec(good).unwrap().to_string(), good);
     }
     // tune values past zlib's own (a match search with no early exit)
     for slow in [
@@ -110,7 +109,7 @@ fn a_profile_stops_when_it_is_told_to() {
 /// A pointer that asks a compressor for what it does not do.
 #[test]
 fn flushes_and_breaks_need_a_profile_that_has_them() {
-    let error = |spec: &str, breaks| compress_entry(b"text", &parse_spec(spec).unwrap(), &breaks).unwrap_err().0;
+    let error = |spec: &str, breaks| compress_entry(b"text", &parse_spec(spec).unwrap(), &breaks).unwrap_err().message;
     assert!(error("zlib-6-8-15-0", Breaks::FullFlushes(vec![2])).contains("has no full flushes"));
     assert!(error("ng-6-8-15-0", Breaks::BlockEnds(vec![2])).contains("cannot replay block breaks"));
 }
@@ -123,7 +122,7 @@ fn a_mistake_in_the_table_is_named() {
         (r#""tune": [1, 2, 3]"#, "tune must be four whole numbers"),
         (r#""level": "six""#, "level must be a whole number"),
     ] {
-        let message = load_table(&table(rest)).unwrap_err().0;
+        let message = load_table(&table(rest)).unwrap_err().message;
         assert!(message.contains("profile x") && message.contains(says), "{message}");
     }
     for (text, says) in [
@@ -134,7 +133,7 @@ fn a_mistake_in_the_table_is_named() {
             "no engine",
         ),
     ] {
-        let message = load_table(text).unwrap_err().0;
+        let message = load_table(text).unwrap_err().message;
         assert!(message.contains(says), "{message}");
     }
 }

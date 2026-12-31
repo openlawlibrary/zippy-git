@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ptr;
 
-use crate::compression::breaks::{self, Breaks};
+use crate::compression::breaks::{self, Breaks, EmptyBlocks};
 use crate::compression::profiles::{self, Flush, Profile, Shape};
 use crate::document::clean::archive::Item;
 use crate::util::Result;
@@ -13,12 +13,12 @@ use crate::{debug, info, warning};
 /// Profiles whose block breaks are searched for one entry; each search costs many compressions.
 const FIT_ATTEMPTS: usize = 3;
 
-/// The shape of a stream, from whether it has empty blocks and where those before its end are.
-fn stream_shape(comp: &[u8], empty: bool, flushes: &[u64]) -> Shape {
-    if !empty {
+/// The shape of a stream with these empty blocks.
+fn stream_shape(comp: &[u8], empty: &EmptyBlocks) -> Shape {
+    if !empty.any {
         return Shape::Plain;
     }
-    if flushes.is_empty() && comp.ends_with(profiles::SYNC_TAIL) {
+    if empty.inside.is_empty() && comp.ends_with(profiles::SYNC_TAIL) {
         return Shape::Tail;
     }
     Shape::Flushes
@@ -44,14 +44,11 @@ fn deflated_streams<'items, 'doc>(items: &'items [Item<'doc>]) -> Vec<Stream<'it
     deflated
         .into_iter()
         .map(|(index, item)| {
-            let (empty, flushes) = match breaks::empty_blocks(item.comp, item.unpacked) {
-                Ok(blocks) => blocks,
-                Err(err) => {
-                    warning!("block scan failed for {}: {}", item.name, err);
-                    (false, Vec::new())
-                }
-            };
-            Stream { index, item, shape: stream_shape(item.comp, empty, &flushes), flushes }
+            let empty = breaks::empty_blocks(item.comp, item.unpacked).unwrap_or_else(|err| {
+                warning!("block scan failed for {}: {}", item.entry.name, err);
+                EmptyBlocks::default()
+            });
+            Stream { index, item, shape: stream_shape(item.comp, &empty), flushes: empty.inside }
         })
         .collect()
 }
@@ -70,12 +67,25 @@ fn fit_entry(stream: &Stream, profile: &Profile, allow_fit: bool) -> Result<Opti
     if !(allow_fit && profiles::fittable(profile)) {
         return Ok(None);
     }
-    Ok(breaks::fit_breaks(raw, comp, stream.item.unpacked, profile.level, profile.memlevel, profile.strategy)?
-        .map(Breaks::block_ends))
+    Ok(breaks::fit_breaks(raw, comp, &profile.settings)?.map(Breaks::block_ends))
 }
 
-/// Per entry number: the profile that reproduces it, as pointer text, with the breaks it needs.
-pub type Assign = BTreeMap<usize, (&'static str, Breaks)>;
+/// A profile that reproduces an entry.
+pub struct Fit {
+    /// the profile
+    pub profile: &'static Profile,
+    /// where its compressor was interrupted
+    pub breaks: Breaks,
+}
+
+/// The profiles of a document's entries.
+#[derive(Default)]
+pub struct Choice {
+    /// the one most of them use; None when no entry has one
+    pub main: Option<&'static Profile>,
+    /// what reproduces each entry, by entry number
+    pub fits: BTreeMap<usize, Fit>,
+}
 
 /// The profiles by how much of the entry each reproduces, most first; ties keep their order.
 fn ranked(candidates: Vec<&'static Profile>, stream: &Stream) -> Result<Vec<&'static Profile>> {
@@ -92,20 +102,20 @@ fn lists(list: &[&'static Profile], profile: &'static Profile) -> bool {
     list.iter().any(|other| ptr::eq(*other, profile))
 }
 
-/// The profile for every deflated entry, and the one most of them use (None: no entry has one).
-pub fn choose_profile(items: &[Item]) -> Result<(Option<&'static str>, Assign)> {
+/// The profile for every deflated entry that has one.
+pub fn choose_profile(items: &[Item]) -> Result<Choice> {
     let streams = deflated_streams(items);
     let Some(largest) = streams.first() else {
-        return Ok((profiles::table().first().map(|profile| profile.listed_spec), Assign::new()));
+        return Ok(Choice { main: profiles::table().first(), fits: BTreeMap::new() });
     };
-    if let Some((profile, assign)) = one_profile_for_all(&streams, largest)? {
-        return Ok((Some(profile), assign));
+    match one_profile_for_all(&streams, largest)? {
+        Some(choice) => Ok(choice),
+        None => profile_per_entry(&streams),
     }
-    profile_per_entry(&streams)
 }
 
 /// The first profile that reproduces every entry, if there is one.
-fn one_profile_for_all(streams: &[Stream], largest: &Stream) -> Result<Option<(&'static str, Assign)>> {
+fn one_profile_for_all(streams: &[Stream], largest: &Stream) -> Result<Option<Choice>> {
     let all = |shape: Shape| streams.iter().all(|stream| stream.shape == shape);
     let accepting = |shape: Shape| -> Vec<&'static Profile> {
         profiles::table()
@@ -123,65 +133,62 @@ fn one_profile_for_all(streams: &[Stream], largest: &Stream) -> Result<Option<(&
         }
     }
     'candidates: for profile in candidates {
-        let mut assign = Assign::new();
+        let mut fits = BTreeMap::new();
         for stream in streams {
             if let Some(breaks) = fit_entry(stream, profile, true)? {
-                assign.insert(stream.index, (profile.listed_spec, breaks));
+                fits.insert(stream.index, Fit { profile, breaks });
             } else {
                 debug!("Profile {} rejected", profile.name);
                 continue 'candidates;
             }
         }
         info!("Profile {} reproduces every deflated entry", profile.name);
-        return Ok(Some((profile.listed_spec, assign)));
+        return Ok(Some(Choice { main: Some(profile), fits }));
     }
     Ok(None)
 }
 
 /// A profile for each entry that has one, and the one most of them use.
-fn profile_per_entry(streams: &[Stream]) -> Result<(Option<&'static str>, Assign)> {
+fn profile_per_entry(streams: &[Stream]) -> Result<Choice> {
     let mut used: Vec<&'static Profile> = Vec::new();
-    let mut assign = Assign::new();
+    let mut fits: BTreeMap<usize, Fit> = BTreeMap::new();
     for stream in streams {
-        let Some((profile, breaks)) = find_profile(stream, &used)? else {
-            info!("No profile reproduces {}", stream.item.name);
+        let Some(fit) = find_profile(stream, &used)? else {
+            info!("No profile reproduces {}", stream.item.entry.name);
             continue;
         };
-        if !lists(&used, profile) {
-            used.push(profile);
+        if !lists(&used, fit.profile) {
+            used.push(fit.profile);
         }
-        assign.insert(stream.index, (profile.listed_spec, breaks));
+        fits.insert(stream.index, fit);
     }
-    let counts: Vec<(&'static str, usize)> = used
+    let counts: Vec<(&'static Profile, usize)> = used
         .iter()
-        .map(|profile| {
-            let count = assign.values().filter(|(name, _)| *name == profile.listed_spec).count();
-            (profile.listed_spec, count)
-        })
+        .map(|&profile| (profile, fits.values().filter(|fit| ptr::eq(fit.profile, profile)).count()))
         .collect();
     // of several with the same count the one found first; `max_by_key` takes the last
-    let Some((default, _)) = counts.iter().rev().max_by_key(|(_, count)| *count) else {
+    let Some((main, _)) = counts.iter().rev().max_by_key(|(_, count)| *count) else {
         warning!("No profile reproduces any entry; the pointer records PROFILE fallback");
-        return Ok((None, assign));
+        return Ok(Choice::default());
     };
     info!(
         "Profiles per entry: {}; {} for the fallback",
-        counts.iter().map(|(n, count)| format!("{n} x{count}")).collect::<Vec<_>>().join(", "),
-        streams.len() - assign.len()
+        counts.iter().map(|(profile, count)| format!("{profile} x{count}")).collect::<Vec<_>>().join(", "),
+        streams.len() - fits.len()
     );
-    Ok((Some(*default), assign))
+    Ok(Choice { main: Some(main), fits })
 }
 
 /// The profile for one entry: those `used` by earlier entries first, then the
 /// rest of the table, and only then the closest ones with block breaks.
-fn find_profile(stream: &Stream, used: &[&'static Profile]) -> Result<Option<(&'static Profile, Breaks)>> {
+fn find_profile(stream: &Stream, used: &[&'static Profile]) -> Result<Option<Fit>> {
     let allowed: Vec<&'static Profile> =
         profiles::table().iter().filter(|profile| profiles::accepts(profile, stream.shape)).collect();
     let mut order: Vec<&'static Profile> = used.iter().copied().filter(|profile| lists(&allowed, profile)).collect();
     order.extend(allowed.iter().copied().filter(|profile| !lists(used, profile)));
     for profile in order {
         if let Some(breaks) = fit_entry(stream, profile, false)? {
-            return Ok(Some((profile, breaks)));
+            return Ok(Some(Fit { profile, breaks }));
         }
     }
     let mut fits: Vec<&'static Profile> =
@@ -194,7 +201,7 @@ fn find_profile(stream: &Stream, used: &[&'static Profile]) -> Result<Option<(&'
     }
     for profile in fits.into_iter().take(FIT_ATTEMPTS) {
         if let Some(breaks) = fit_entry(stream, profile, true)? {
-            return Ok(Some((profile, breaks)));
+            return Ok(Some(Fit { profile, breaks }));
         }
     }
     Ok(None)

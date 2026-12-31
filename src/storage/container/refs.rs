@@ -6,9 +6,10 @@ use std::process;
 use std::thread;
 use std::time::{self, Duration, SystemTime};
 
-use git2::{Oid, Repository, Signature};
+use git2::{Commit, Oid, Repository, Signature};
 
 use crate::git;
+use crate::storage::container::trees::commit_at;
 use crate::util::{Error, Result};
 
 /// What git takes as the old value of a ref that must not exist yet.
@@ -39,27 +40,61 @@ pub fn signature(repo: &Repository) -> Result<Signature<'static>> {
 }
 
 /// Move `refname` from `old` to `new` only if it still is `old`.
-pub fn cas(repo: &Repository, refname: &str, new: Option<&str>, old: Option<&str>) -> bool {
+fn compare_and_swap(repo: &Repository, refname: &str, new: Option<Oid>, old: Option<Oid>) -> bool {
     let git_dir = repo.path().to_string_lossy().into_owned();
     let mut args = vec!["--git-dir", &git_dir, "update-ref", "-m", "git-zippy"];
-    let old_s = old.unwrap_or(ZERO_OID).to_owned();
-    match new {
-        None => args.extend(["-d", refname, old.unwrap_or("")]),
-        Some(n) => args.extend([refname, n, &old_s]),
+    let (new_text, old_text) = (new.map(|oid| oid.to_string()), old.map(|oid| oid.to_string()));
+    match &new_text {
+        None => args.extend(["-d", refname, old_text.as_deref().unwrap_or("")]),
+        Some(text) => args.extend([refname, text, old_text.as_deref().unwrap_or(ZERO_OID)]),
     }
     git::run_in_english(&args, &[]).is_ok_and(|output| output.status.success())
 }
 
-/// Runs `step` until it has moved `refname` (Some): another git command can
-/// move or lock the ref meanwhile.
-pub fn retry<T, F: Fn() -> Result<Option<T>>>(refname: &str, step: F) -> Result<T> {
+/// What a zippy ref should point at next.
+pub enum Next {
+    /// What it points at now.
+    Same,
+    /// Nothing: the ref goes.
+    Gone,
+    /// A commit of this tree without parents.
+    Alone(Oid),
+    /// A commit of this tree on top of the one it points at now.
+    OnTop(Oid),
+}
+
+/// Moves `refname` to what `plan` makes of the commit it points at, and returns
+/// what `plan` returned with it. Another git command can move or lock the ref
+/// meanwhile: then `plan` is asked again.
+pub fn move_ref<T, F: Fn(Option<&Commit>) -> Result<(Next, T)>>(
+    repo: &Repository,
+    refname: &str,
+    message: &str,
+    plan: F,
+) -> Result<T> {
     for attempt in 0..REF_ATTEMPTS {
         backoff(attempt);
-        if let Some(done) = step()? {
-            return Ok(done);
+        let current = commit_at(repo, refname);
+        let (next, result) = plan(current.as_ref())?;
+        let (tree, parents) = match next {
+            Next::Same => return Ok(result),
+            Next::Gone => (None, Vec::new()),
+            Next::Alone(tree) => (Some(tree), Vec::new()),
+            Next::OnTop(tree) => (Some(tree), current.iter().collect()),
+        };
+        let new = tree.map(|id| commit_tree(repo, id, message, &parents)).transpose()?;
+        let old = current.as_ref().map(Commit::id);
+        if (new.is_none() && old.is_none()) || compare_and_swap(repo, refname, new, old) {
+            return Ok(result);
         }
     }
-    Err(Error(format!("could not update {refname}: it kept changing")))
+    Err(Error::new(format!("could not update {refname}: it kept changing")))
+}
+
+/// A commit of `tree`; no ref points at it yet.
+pub fn commit_tree(repo: &Repository, tree: Oid, message: &str, parents: &[&Commit]) -> Result<Oid> {
+    let who = signature(repo)?;
+    Ok(repo.commit(None, &who, &who, &format!("{message}\n"), &repo.find_tree(tree)?, parents)?)
 }
 
 /// The commits a ref's log in `at` names, those that are still in `repo`.
@@ -95,8 +130,14 @@ pub fn ref_names(repo: &Repository) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Refs with the commit each points at.
-pub type Tips = Vec<(String, Oid)>;
+/// A ref and the commit it points at.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Tip {
+    /// the ref's full name
+    pub refname: String,
+    /// the commit
+    pub commit: Oid,
+}
 
 /// The folder for zippy's own files, shared by all worktrees.
 pub fn zippy_dir(repo: &Repository) -> PathBuf {

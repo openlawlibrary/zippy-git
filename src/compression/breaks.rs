@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::iter;
 
 use crate::compression::profiles::{STREAM_CHUNK, Sink};
-use crate::compression::zlib::{BlockInflater, Deflater, Engine, Z_BLOCK, Z_FINISH, scan_boundaries};
+use crate::compression::settings::{FlushMode, Settings};
+use crate::compression::zlib::{BlockInflater, Deflater, scan_boundaries};
 use crate::limits;
 use crate::num::{to_u64, to_usize};
 use crate::util::{Error, Result};
@@ -47,9 +48,17 @@ pub fn block_ends(comp: &[u8], unpacked: u64) -> Result<Vec<u64>> {
     Ok(out)
 }
 
-/// (any empty block at all, offsets of the empty blocks inside the stream,
-/// excluding the one at the very end), from one scan.
-pub fn empty_blocks(comp: &[u8], unpacked: u64) -> Result<(bool, Vec<u64>)> {
+/// Where a stream has empty blocks, which only flushes leave.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct EmptyBlocks {
+    /// There is one, anywhere.
+    pub any: bool,
+    /// The offsets of those before the end of the data, each once.
+    pub inside: Vec<u64>,
+}
+
+/// The empty blocks of a stream, from one scan.
+pub fn empty_blocks(comp: &[u8], unpacked: u64) -> Result<EmptyBlocks> {
     let offs = scan_boundaries(comp, unpacked)?;
     let mut dups: Vec<u64> = offs
         .iter()
@@ -60,26 +69,20 @@ pub fn empty_blocks(comp: &[u8], unpacked: u64) -> Result<(bool, Vec<u64>)> {
     dups.sort_unstable();
     dups.dedup();
     let any = !dups.is_empty();
-    Ok((any, dups.into_iter().filter(|&offset| offset != unpacked).collect()))
+    dups.retain(|&offset| offset != unpacked);
+    Ok(EmptyBlocks { any, inside: dups })
 }
 
 /// Raw deflate with a block forced to end at each offset in `breaks`.
 #[expect(clippy::indexing_slicing, reason = "Each offset is checked against the one before it and the data's end")]
-pub fn stream_with_breaks(
-    data: &[u8],
-    breaks: &[u64],
-    level: i32,
-    memlevel: i32,
-    strategy: i32,
-    sink: Sink,
-) -> Result<bool> {
-    let mut co = Deflater::new(Engine::Zlib, level, 15, memlevel, strategy)?;
+pub fn stream_with_breaks(data: &[u8], breaks: &[u64], settings: &Settings, sink: Sink) -> Result<bool> {
+    let mut co = Deflater::new(settings)?;
     let mut buf = Vec::with_capacity(STREAM_CHUNK);
     let n = to_u64(data.len());
     let mut prev = 0_u64;
     for off in breaks.iter().copied().chain(iter::once(n)) {
         if off < prev || off > n {
-            return Err(Error(format!("block break {off} out of order or past end of data")));
+            return Err(Error::new(format!("block break {off} out of order or past end of data")));
         }
         for piece in data[to_usize(prev)..to_usize(off)].chunks(STREAM_CHUNK) {
             buf.clear();
@@ -90,7 +93,7 @@ pub fn stream_with_breaks(
         }
         if off < n {
             buf.clear();
-            co.flush(Z_BLOCK, &mut buf)?;
+            co.flush(FlushMode::Block, &mut buf)?;
             if !buf.is_empty() && !sink(&buf) {
                 return Ok(false);
             }
@@ -98,7 +101,7 @@ pub fn stream_with_breaks(
         prev = off;
     }
     buf.clear();
-    co.flush(Z_FINISH, &mut buf)?;
+    co.finish(&mut buf)?;
     Ok(buf.is_empty() || sink(&buf))
 }
 
@@ -112,15 +115,8 @@ fn differs(target: &[u8], at: usize, bytes: &[u8]) -> bool {
 /// The minimal set of forced breaks that reproduces `target`, or None when
 /// this profile cannot produce it. Each round confirms one
 /// break or rejects the profile.
-pub fn fit_breaks(
-    data: &[u8],
-    target: &[u8],
-    unpacked: u64,
-    level: i32,
-    memlevel: i32,
-    strategy: i32,
-) -> Result<Option<Vec<u64>>> {
-    fit_within(data, target, unpacked, (level, memlevel, strategy), limits::fit_budget(data.len()))
+pub fn fit_breaks(data: &[u8], target: &[u8], settings: &Settings) -> Result<Option<Vec<u64>>> {
+    fit_within(data, target, settings, limits::fit_budget(data.len()))
 }
 
 /// `work`: the bytes all rounds together may compress. A round can compress
@@ -130,13 +126,8 @@ pub fn fit_breaks(
     reason = "Positions in `data` are limited to its length; the others are earlier lengths of buffers that only grow, \
               and `target` is as long as the output so far plus `new` where it is cut"
 )]
-fn fit_within(
-    data: &[u8],
-    target: &[u8],
-    unpacked: u64,
-    (level, memlevel, strategy): (i32, i32, i32),
-    mut work: u64,
-) -> Result<Option<Vec<u64>>> {
+fn fit_within(data: &[u8], target: &[u8], settings: &Settings, mut work: u64) -> Result<Option<Vec<u64>>> {
+    let unpacked = to_u64(data.len());
     let Ok(want) = block_ends(target, unpacked) else { return Ok(None) };
     // one round per block end: a stream cut into very many blocks is left to the later tiers
     if want.len() > limits::MAX_FIT_POINTS {
@@ -144,10 +135,10 @@ fn fit_within(
     }
     let n = data.len();
     let mut breaks: Vec<u64> = Vec::new();
-    let mut snap = Deflater::new(Engine::Zlib, level, 15, memlevel, strategy)?;
+    let mut snap = Deflater::new(settings)?;
     let mut snap_in = 0_usize;
     let mut snap_len = 0_usize;
-    let mut parked = BlockInflater::new(to_usize(unpacked))?;
+    let mut parked = BlockInflater::new(data.len())?;
     // each round takes at least one block end off the list, and none is left at the end
     loop {
         let mut co = snap.try_clone()?;
@@ -168,7 +159,7 @@ fn fit_within(
             }
         }
         if !diverged {
-            co.flush(Z_FINISH, &mut new)?;
+            co.finish(&mut new)?;
             finished = true;
             if snap_len + new.len() == target.len() && target[snap_len..] == new[..] {
                 return Ok(Some(breaks));
@@ -198,7 +189,7 @@ fn fit_within(
                 co.compress(&data[pos..(pos + STREAM_CHUNK).min(n)], &mut new)?;
                 pos = (pos + STREAM_CHUNK).min(n);
             } else {
-                co.flush(Z_FINISH, &mut new)?;
+                co.finish(&mut new)?;
                 finished = true;
             }
         }
@@ -215,7 +206,7 @@ fn fit_within(
         for i in (snap_in..nxt).step_by(STREAM_CHUNK) {
             forced.compress(&data[i..(i + STREAM_CHUNK).min(nxt)], &mut piece)?;
         }
-        forced.flush(Z_BLOCK, &mut piece)?;
+        forced.flush(FlushMode::Block, &mut piece)?;
         if differs(target, snap_len, &piece) {
             return Ok(None);
         }

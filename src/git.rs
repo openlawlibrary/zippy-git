@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::{env, thread};
 
-use git2::Repository;
+use git2::{Oid, Repository};
 
 use crate::util::{self, Error, Result};
 
@@ -22,6 +22,11 @@ pub const MODE_FILE: i32 = 0o100_644;
 pub const MODE_PROGRAM: i32 = 0o100_755;
 /// The mode of a symbolic link.
 pub const MODE_LINK: i32 = 0o120_000;
+
+/// The object id that `text` is in full, 40 hex digits; `Oid::from_str` also takes a part of one.
+pub fn full_oid(text: &str) -> Option<Oid> {
+    if text.len() == 40 { Oid::from_str(text).ok() } else { None }
+}
 
 /// The repository git is working on. git runs filters and hooks with
 /// `GIT_DIR` set when the repository is not simply above the current folder
@@ -64,7 +69,7 @@ pub fn output(args: &[&str], dir: &Path, input: Option<&[u8]>) -> Result<Vec<u8>
         child.wait_with_output()
     })?;
     if !out.status.success() {
-        return Err(Error(format!("git {} failed: {}", args.join(" "), text(&out.stderr).trim())));
+        return Err(Error::new(format!("git {} failed: {}", args.join(" "), text(&out.stderr).trim())));
     }
     Ok(out.stdout)
 }

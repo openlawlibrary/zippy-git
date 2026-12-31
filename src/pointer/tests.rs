@@ -19,7 +19,7 @@ fn entry(items: &str) -> String {
 
 #[track_caller]
 fn refused(text: &str, why: &str) {
-    let message = parse(text).map(|_| ()).unwrap_err().0;
+    let message = parse(text).map(|_| ()).unwrap_err().message;
     assert!(message.contains(why), "{message:?} does not say {why:?}");
 }
 
@@ -27,16 +27,13 @@ fn refused(text: &str, why: &str) {
 #[test]
 fn a_pointer_has_one_text() {
     let texts = [
-        pointer(ORIGINAL_PROFILE, &[]),
+        pointer("original", &[]),
         entry(""),
         pointer(
             PROFILE,
             &["FALLBACK preflate-rs/0.7.6", "ARCHIVE comment=6869 layout=1", DEFAULTS, "ENTRY a preflate=AAEC"],
         ),
-        pointer(
-            FALLBACK_PROFILE,
-            &["ARCHIVE layout=1", DEFAULTS, "ENTRY a%20b flush=1,5", "ENTRY c breaks=7", "ENTRY d/"],
-        ),
+        pointer("fallback", &["ARCHIVE layout=1", DEFAULTS, "ENTRY a%20b flush=1,5", "ENTRY c breaks=7", "ENTRY d/"]),
         pointer(
             PROFILE,
             &[
@@ -50,17 +47,7 @@ fn a_pointer_has_one_text() {
     ];
     for text in texts {
         let pointer = parse(&text).unwrap();
-        let fallback = pointer.fallback.as_deref();
-        let again = write(
-            &pointer.tree,
-            &pointer.hash,
-            &pointer.profile,
-            &pointer.entries,
-            fallback,
-            &pointer.archive_comment,
-            pointer.layout,
-        );
-        assert_eq!(again.unwrap(), text);
+        assert_eq!(write(&pointer).unwrap(), text);
         assert_eq!(parse(&text.replace('\n', "\r\n")).unwrap().entries, pointer.entries, "with CRLF line ends");
         assert_eq!(tree_of_pointer(text.as_bytes()), Some(pointer.tree));
     }
@@ -143,7 +130,7 @@ fn damaged_lines_are_refused() {
         refused(&pointer(PROFILE, more), why);
     }
     for more in [&[DEFAULTS][..], &["ARCHIVE layout=1"], &["FALLBACK preflate-rs/1"]] {
-        refused(&pointer(ORIGINAL_PROFILE, more), "PROFILE original takes no");
+        refused(&pointer("original", more), "PROFILE original takes no");
     }
     let good = entry("");
     for (from, to, why) in [
@@ -190,7 +177,7 @@ fn a_newer_minor_version_is_read() {
 fn names_are_escaped() {
     assert_eq!(encode_name(b"a b%\xff").unwrap(), "a%20b%25%FF");
     assert_eq!(decode_name("a%20b%25%FF").unwrap(), b"a b%\xff");
-    assert!(encode_name(b"").unwrap_err().0.contains("empty name"));
+    assert!(encode_name(b"").unwrap_err().message.contains("empty name"));
 }
 
 #[test]

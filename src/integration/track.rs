@@ -7,9 +7,9 @@ use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::document::pointer::POINTER_MAGIC;
 use crate::git;
 use crate::num::to_u64;
+use crate::pointer::POINTER_MAGIC;
 use crate::storage::{container, lfs};
 use crate::text;
 use crate::util::{self, Error, Result};
@@ -50,7 +50,7 @@ impl Lines {
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 return Ok(Lines { rows: Vec::new(), crlf: false, existed: false });
             }
-            Err(err) => return Err(Error(format!("cannot read {}: {err}", path.display()))),
+            Err(err) => return Err(Error::new(format!("cannot read {}: {err}", path.display()))),
         };
         let crlf = data.windows(2).any(|w| w == b"\r\n");
         let mut rows: Vec<Vec<u8>> = data
@@ -75,7 +75,7 @@ impl Lines {
             out.extend_from_slice(eol);
         }
         regular_or_absent(path)?;
-        fs::write(path, out).map_err(|err| Error(format!("cannot write {}: {err}", path.display())))
+        fs::write(path, out).map_err(|err| Error::new(format!("cannot write {}: {err}", path.display())))
     }
 }
 
@@ -84,7 +84,7 @@ impl Lines {
 /// not follow such a link; neither does track.
 fn regular_or_absent(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if !meta.is_file() => Err(Error(format!(
+        Ok(meta) if !meta.is_file() => Err(Error::new(format!(
             "{} is a symbolic link or not a regular file; git zippy does not read or change it",
             path.display()
         ))),

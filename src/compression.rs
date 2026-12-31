@@ -6,4 +6,5 @@ pub mod difflib;
 pub mod patch;
 pub mod preflate;
 pub mod profiles;
+pub mod settings;
 pub mod zlib;

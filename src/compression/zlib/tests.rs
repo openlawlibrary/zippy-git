@@ -2,11 +2,16 @@ use std::ptr;
 
 use super::*;
 
+/// zlib's own defaults, for a raw stream.
+fn defaults(engine: Engine) -> Settings {
+    Settings { engine, level: 6, memlevel: 8, wbits: 15, strategy: 0 }
+}
+
 fn packed(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut co = Deflater::new(Engine::Zlib, 6, 15, 8, 0).unwrap();
+    let mut co = Deflater::new(&defaults(Engine::Zlib)).unwrap();
     co.compress(data, &mut out).unwrap();
-    co.flush(Z_FINISH, &mut out).unwrap();
+    co.finish(&mut out).unwrap();
     out
 }
 
@@ -19,35 +24,33 @@ fn zlib_ng_is_the_version_pointers_mean() {
 #[test]
 fn settings_zlib_does_not_have_are_errors() {
     for (engine, name) in [(Engine::Zlib, "deflateInit2"), (Engine::Ng, "zng_deflateInit2")] {
-        let err = Deflater::new(engine, 6, 15, 99, 0).err().unwrap();
-        assert_eq!(err.0, format!("{name} failed: -2"));
+        let err = Deflater::new(&Settings { memlevel: 99, ..defaults(engine) }).err().unwrap();
+        assert_eq!(err.message, format!("{name} failed: -2"));
     }
-    assert!(Deflater::new(Engine::Ng, 6, 15, 8, 0).unwrap().tune(8, 4, 258, 32).is_err());
+    assert!(Deflater::new(&defaults(Engine::Ng)).unwrap().tune([8, 4, 258, 32]).is_err());
 }
 
 #[test]
 fn a_finished_compressor_takes_nothing_more() {
-    let mut co = Deflater::new(Engine::Ng, 6, 15, 8, 0).unwrap();
+    let mut co = Deflater::new(&defaults(Engine::Ng)).unwrap();
     let mut out = Vec::new();
-    co.flush(Z_FINISH, &mut out).unwrap();
+    co.finish(&mut out).unwrap();
     let n = out.len();
-    assert!(
-        co.compress(b"more", &mut out).is_err() && co.flush(Z_FINISH, &mut out).is_err() && co.try_clone().is_err()
-    );
+    assert!(co.compress(b"more", &mut out).is_err() && co.finish(&mut out).is_err() && co.try_clone().is_err());
     assert_eq!(out.len(), n);
 }
 
 #[test]
 fn a_copy_goes_on_alone() {
     for engine in [Engine::Zlib, Engine::Ng] {
-        let mut first = Deflater::new(engine, 6, 15, 8, 0).unwrap();
+        let mut first = Deflater::new(&defaults(engine)).unwrap();
         let mut start = Vec::new();
         first.compress(b"start ", &mut start).unwrap();
         let mut second = first.try_clone().unwrap();
         for (co, rest) in [(&mut first, &b"one"[..]), (&mut second, b"two")] {
             let mut out = start.clone();
             co.compress(rest, &mut out).unwrap();
-            co.flush(Z_FINISH, &mut out).unwrap();
+            co.finish(&mut out).unwrap();
             assert_eq!(inflate_raw(&out, 9, 100).unwrap(), ([b"start ", rest].concat(), true));
         }
     }
@@ -62,20 +65,20 @@ fn unpacking_a_whole_a_cut_and_a_damaged_stream() {
     assert!(!ended && data.starts_with(&half));
     assert_eq!(inflate_raw(b"", 10, 100).unwrap(), (Vec::new(), false));
     let err = inflate_raw(b"\x07", 10, 100).unwrap_err();
-    assert_eq!(err.0, "Error -3 while decompressing data: invalid block type");
-    assert!(inflate_raw(&comp, 0, 1000).unwrap_err().0.contains("far more"));
+    assert_eq!(err.message, "Error -3 while decompressing data: invalid block type");
+    assert!(inflate_raw(&comp, 0, 1000).unwrap_err().message.contains("far more"));
     assert_eq!(message(ptr::null()), "");
 }
 
 #[test]
 fn block_ends_of_a_stream() {
     let mut out = Vec::new();
-    let mut co = Deflater::new(Engine::Zlib, 6, 15, 8, 0).unwrap();
+    let mut co = Deflater::new(&defaults(Engine::Zlib)).unwrap();
     for piece in [b"one".as_slice(), b"two"] {
         co.compress(piece, &mut out).unwrap();
-        co.flush(Z_SYNC_FLUSH, &mut out).unwrap();
+        co.flush(FlushMode::Sync, &mut out).unwrap();
     }
-    co.flush(Z_FINISH, &mut out).unwrap();
+    co.finish(&mut out).unwrap();
     let ends = scan_boundaries(&out, 6).unwrap();
     assert_eq!(ends, [3, 3, 6, 6, 6]);
     assert!(more_blocks_than(&out, 3).unwrap() && !more_blocks_than(&out, 5).unwrap());

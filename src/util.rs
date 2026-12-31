@@ -9,14 +9,45 @@ use std::{error, fmt, io, result};
 
 use sha2::{Digest as _, Sha256};
 
-/// One error type for the whole binary: a message for the user (and the log).
+/// What an error is to the code that handles it; people read the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// git-lfs has no login for the LFS server.
+    NoLogin,
+    /// A pointer that this build cannot read as it is written.
+    OtherFormat,
+    /// Not tried, because something it belongs to had failed.
+    Skipped,
+    /// Anything that is only reported.
+    Other,
+}
+
+/// One error type for the whole binary: a message for the user (and the log),
+/// and its kind for the few places that treat one error differently.
 #[expect(clippy::error_impl_error, reason = "It is the program's only error type, so the short name is clear")]
 #[derive(Clone, Debug)]
-pub struct Error(pub String);
+pub struct Error {
+    /// What went wrong, for the user.
+    pub message: String,
+    /// What the code goes by.
+    pub kind: ErrorKind,
+}
+
+impl Error {
+    /// An error that is only reported.
+    pub fn new(message: String) -> Self {
+        Error { message, kind: ErrorKind::Other }
+    }
+
+    /// The same error with another message, which should repeat the first one.
+    pub fn told_as(self, message: String) -> Self {
+        Error { message, kind: self.kind }
+    }
+}
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -25,19 +56,19 @@ impl error::Error for Error {}
 
 impl From<git2::Error> for Error {
     fn from(err: git2::Error) -> Self {
-        Error(err.message().to_owned())
+        Error::new(err.message().to_owned())
     }
 }
 
 impl From<io::Error> for Error {
     fn from(err: io::Error) -> Self {
-        Error(err.to_string())
+        Error::new(err.to_string())
     }
 }
 
 impl From<Utf8Error> for Error {
     fn from(err: Utf8Error) -> Self {
-        Error(err.to_string())
+        Error::new(err.to_string())
     }
 }
 
@@ -125,7 +156,7 @@ pub fn guard<T, F: FnOnce() -> Result<T>>(action: F) -> Result<T> {
                 .map(String::as_str)
                 .or_else(|| payload.downcast_ref::<&str>().copied())
                 .unwrap_or("no message");
-            Err(Error(format!("internal error: {what}")))
+            Err(Error::new(format!("internal error: {what}")))
         }
     }
 }
@@ -146,7 +177,7 @@ pub fn debug_fail(step: &str) -> Result<()> {
     match env::var("ZIPPY_DEBUG_FAIL") {
         Ok(value) if value == step => {
             assert!(!step.starts_with("panic"), "ZIPPY_DEBUG_FAIL={step}");
-            Err(Error(format!("ZIPPY_DEBUG_FAIL={step}")))
+            Err(Error::new(format!("ZIPPY_DEBUG_FAIL={step}")))
         }
         _ => Ok(()),
     }

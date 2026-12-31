@@ -1,17 +1,16 @@
 //! Pushing parts trees to a remote's container, also while others push to it.
 
 use std::collections::BTreeSet;
-use std::sync::atomic;
 use std::thread;
 use std::time::Duration;
 
-use git2::{Commit, Repository};
+use git2::{Oid, Repository};
 
 use crate::git;
 use crate::storage::container::local::update_local;
-use crate::storage::container::refs::signature;
-use crate::storage::container::sync::{SYNCING, lacking_on_remote};
-use crate::storage::container::tracking::{fold_tracking, hold, keep_log, tracking_ref};
+use crate::storage::container::refs::commit_tree;
+use crate::storage::container::sync::lacking_on_remote;
+use crate::storage::container::tracking::{HELD_MESSAGE, fold_tracking, hold, keep_log, tracking_ref};
 use crate::storage::container::trees::{commit_at, contains, tree_of, with_trees};
 use crate::storage::container::{REF, log};
 use crate::util::{self, Error, Result};
@@ -41,23 +40,44 @@ fn moved_by_gc(stderr: &str) -> bool {
 /// How long to wait for a running 'git gc' before the first new push; twice as long before the second.
 const GC_WAIT: Duration = Duration::from_secs(2);
 
-/// Where a push to `remote` goes and the ref that tracks that place's
-/// container: (what to fetch it from, the tracking ref). With a pushurl that
-/// differs from the url, the ref the fetch refspec fills belongs to another
-/// repository, whose container must not be sent to this one.
-pub fn push_target(remote: &str) -> (String, String) {
-    match push_url(remote) {
-        Some(url) => {
-            let track = tracking_ref(&url);
-            (url, track)
-        }
-        None => (remote.to_owned(), tracking_ref(remote)),
+/// The place a push to a remote goes to.
+pub struct Target {
+    /// what to fetch its container from
+    pub source: String,
+    /// the ref here that tracks that container
+    pub track: String,
+}
+
+impl Target {
+    /// Where a push to `remote` goes. With a pushurl that differs from the url,
+    /// the ref the fetch refspec fills belongs to another repository, whose
+    /// container must not be sent to this one.
+    pub fn of(remote: &str) -> Target {
+        let source = push_url(remote).unwrap_or_else(|| remote.to_owned());
+        Target { track: tracking_ref(&source), source }
     }
 }
 
-/// Fetch the container of the place `remote` pushes to into `track`.
+/// Why a container is pushed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// A push of a branch waits for it.
+    Push,
+    /// `git zippy sync`: no branch depends on it.
+    Sync,
+}
+
+impl Purpose {
+    /// `clause` when a branch push waits on this container push, else nothing.
+    fn no_branch(self, clause: &'static str) -> &'static str {
+        if self == Purpose::Sync { "" } else { clause }
+    }
+}
+
+/// Fetch the container of `target` into its tracking ref.
 /// Ok(false): that place has no container.
-pub fn fetch_target(repo: &Repository, source: &str, track: &str) -> Result<bool> {
+pub fn fetch_target(repo: &Repository, target: &Target) -> Result<bool> {
+    let Target { source, track } = target;
     // the fetch replaces the tracking ref: keep what it holds now
     util::best_effort(fold_tracking(repo));
     let fetch = git::run_in_english(&["fetch", "--quiet", "--no-tags", source, &format!("+{REF}:{track}")], &[])?;
@@ -73,7 +93,7 @@ pub fn fetch_target(repo: &Repository, source: &str, track: &str) -> Result<bool
         keep_log(repo, track);
         return Ok(false);
     }
-    Err(Error(format!("fetching {REF} failed:\n{}", err.trim())))
+    Err(Error::new(format!("fetching {REF} failed:\n{}", err.trim())))
 }
 
 /// Make sure the container of `remote` holds the parts trees `needed`.
@@ -85,21 +105,21 @@ pub fn fetch_target(repo: &Repository, source: &str, track: &str) -> Result<bool
 /// the remote itself listed; when the remote's container moved, it is
 /// fetched and the commit is built again. Nothing is pushed when the remote
 /// already has every tree.
-pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usize> {
-    let (source, track) = push_target(remote);
+pub fn publish(repo: &Repository, remote: &str, needed: &[Oid], purpose: Purpose) -> Result<usize> {
+    let target = Target::of(remote);
+    let track = &target.track;
     let git_dir = repo.path().to_path_buf();
-    let mut wanted: BTreeSet<String> = needed.iter().cloned().collect();
+    let mut wanted: BTreeSet<Oid> = needed.iter().copied().collect();
     for attempt in 1..=PUSH_ATTEMPTS {
         let fresh = Repository::open(&git_dir)?;
-        let theirs = commit_at(&fresh, &track);
+        let theirs = commit_at(&fresh, track);
         // The lease is on what the remote ref holds, which need not be a
         // commit: a tag of the container is built on, a tree or blob put
         // there is replaced. Leased on the peeled commit (or on "absent")
         // no push could ever match, and every push with a document failed.
-        let held = fresh.find_reference(&track).ok().and_then(|reference| reference.target());
+        let held = fresh.find_reference(track).ok().and_then(|reference| reference.target());
         let theirs_tree = tree_of(theirs.as_ref())?;
-        let todo: Vec<String> =
-            wanted.iter().filter(|tree_id| !contains(theirs_tree.as_ref(), tree_id)).cloned().collect();
+        let todo: Vec<Oid> = wanted.iter().copied().filter(|&tree| !contains(theirs_tree.as_ref(), tree)).collect();
         // held here first: checks that each is a tree, and keeps it from gc
         hold(&fresh, &todo)?;
         let Some(new_tree) = with_trees(&fresh, theirs_tree.as_ref(), &todo)? else {
@@ -107,10 +127,7 @@ pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usi
             update_local(&fresh, &[], None, "zippy local: after push")?;
             return Ok(0);
         };
-        let tree = fresh.find_tree(new_tree)?;
-        let sig = signature(&fresh)?;
-        let parents: Vec<&Commit> = theirs.iter().collect();
-        let commit = fresh.commit(None, &sig, &sig, "zippy parts\n", &tree, &parents)?;
+        let commit = commit_tree(&fresh, new_tree, HELD_MESSAGE, &theirs.iter().collect::<Vec<_>>())?;
         let lease = format!("--force-with-lease={REF}:{}", held.map(|oid| oid.to_string()).unwrap_or_default());
         let spec = format!("{commit}:{REF}");
         let push = git::run_in_english(
@@ -120,10 +137,10 @@ pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usi
         if push.status.success() {
             // the remote has it: a tracking ref that cannot be written must
             // not fail the push; the next fetch sets it
-            if let Err(err) = fresh.reference(&track, commit, true, "git-zippy") {
+            if let Err(err) = fresh.reference(track, commit, true, "git-zippy") {
                 log(&format!("warning: {track} was not updated ({err})"));
             }
-            keep_log(&fresh, &track);
+            keep_log(&fresh, track);
             update_local(&fresh, &[], None, "zippy local: after push")?;
             return Ok(todo.len());
         }
@@ -137,49 +154,44 @@ pub fn publish(repo: &Repository, remote: &str, needed: &[String]) -> Result<usi
                 thread::sleep(GC_WAIT.saturating_mul(attempt));
                 continue;
             }
-            return Err(Error(format!(
+            return Err(Error::new(format!(
                 "pushing {REF} to {} failed{}. A 'git gc' seems to be \
                  running in this repository; push again when it is done:\n{}",
                 safe_remote(remote),
-                no_branch(", so the branch was not pushed either"),
+                purpose.no_branch(", so the branch was not pushed either"),
                 err.trim()
             )));
         }
         if !is_race(&err) {
-            return Err(Error(format!(
+            return Err(Error::new(format!(
                 "pushing {REF} to {} failed{}:\n{}",
                 safe_remote(remote),
-                no_branch(", so the branch was not pushed either"),
+                purpose.no_branch(", so the branch was not pushed either"),
                 err.trim()
             )));
         }
         // The remote's container is not the one this was built on.
-        let had = fetch_target(&fresh, &source, &track).map_err(|why| {
-            Error(format!(
+        let had = fetch_target(&fresh, &target).map_err(|why| {
+            Error::new(format!(
                 "the remote {REF} moved, and fetching it failed{}:\n{}",
-                no_branch(", so the branch was not pushed"),
-                why.0
+                purpose.no_branch(", so the branch was not pushed"),
+                why.message
             ))
         })?;
         let after_fetch = Repository::open(&git_dir)?;
         // A container that was replaced or removed may have lost parts of
         // commits the remote still has: they go back with this push.
-        wanted.extend(lacking_on_remote(&after_fetch, remote, &track)?);
+        wanted.extend(lacking_on_remote(&after_fetch, remote, track, purpose)?);
         log(&format!(
             "the remote container {}; building on it (attempt {attempt})",
             if had { "moved" } else { "is gone" }
         ));
     }
-    Err(Error(format!(
+    Err(Error::new(format!(
         "could not update {REF} on {} after {PUSH_ATTEMPTS} attempts{}. Try again, or run 'git zippy sync'",
         safe_remote(remote),
-        no_branch("; the branch was not pushed")
+        purpose.no_branch("; the branch was not pushed")
     )))
-}
-
-/// `clause` when a branch push waits on this container push, else nothing.
-fn no_branch(clause: &'static str) -> &'static str {
-    if SYNCING.load(atomic::Ordering::Relaxed) { "" } else { clause }
 }
 
 /// A remote for a message or a commit: a URL may carry a password.
