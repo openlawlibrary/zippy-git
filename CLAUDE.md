@@ -59,7 +59,7 @@ The tests are described in `tests/README.md`. They run the finished program. Uni
 - Run it a second time with `ZIPPY_TEST_AUTOCRLF=true`. `ZIPPY_CORPUS=<folder>` adds your own documents, which stay outside the repository.
 - Cover every change with a test, and see that test fail without the change.
 
-Last full results (2026-12-29): Linux 605 passed, with `core.autocrlf` false and true; Windows 575, with true (30 tests need Linux); unit tests 93 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
+Last full results (2026-12-30): Linux 606 passed, with `core.autocrlf` false and true; Windows 576, with true (30 tests need Linux); unit tests 98 on both. Coverage on Linux: 99% of lines; `tests/README.md` says which lines stay red.
 
 ## 3. Rules that must hold
 
@@ -71,7 +71,7 @@ Last full results (2026-12-29): Linux 605 passed, with `core.autocrlf` false and
 - **Every pointer version ever released stays readable.** The golden documents in the test suite check this.
 - **Profiles are append-only** (`docs/how-to/add-a-compression-profile.md`).
 - **A push publishes parts before the branch**, and only parts of the commits being pushed. `refs/zippy/staged` and `refs/zippy/local` never leave the clone.
-- **Calls go one way:** `cli` → `integration` → `document` → `storage` → `compression` → the single files in `src/`. A command or a filter brings two of them together (`filter_process::after_clean`, `cli::parts::pre_push`), not the lower one. The one exception: `storage` reads pointers (`document::pointer`).
+- **Calls go one way:** `cli` → `integration` → `document` → `storage` → `pointer` → `compression` → the single files in `src/`. A command or a filter brings two of them together (`filter_process::after_clean`, `cli::parts::pre_push`), not the lower one. `tests/suite/layers.rs` fails when a file uses a layer above it.
 - Windows is a first-class platform: paths with spaces, `core.autocrlf=true`, Git Bash and GUI clients.
 
 ## 4. Decided, do not reopen without a new reason

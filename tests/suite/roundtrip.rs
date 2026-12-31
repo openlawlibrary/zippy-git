@@ -266,7 +266,8 @@ macro_rules! structure_tests {
 }
 
 structure_tests! {
-    archive_comment data_descriptors directory_entries non_ascii_part_names level_9 unmodellable_part
+    archive_comment data_descriptors bare_data_descriptors directory_entries non_ascii_part_names level_9
+    unmodellable_part
     empty_deflate_data unknown_zlib_settings unknown_huffman_only unknown_partial_sync_tail
     unknown_full_flushes unknown_sync_flushes zip64 zip64_data_descriptors encrypted_entry
     unknown_method truncated_deflate duplicate_names unsafe_names part_and_folder trailing_bytes

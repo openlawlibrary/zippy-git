@@ -8,7 +8,7 @@ use std::process::Command;
 use super::needed_repo_dir;
 use crate::document::clean;
 use crate::git;
-use crate::integration::track;
+use crate::integration::checkout;
 use crate::text;
 use crate::util::{Error, Result};
 
@@ -21,7 +21,7 @@ pub fn checkout(paths: &[String]) -> Result<i32> {
         return Err(Error::new("the zippy filter is not configured; run 'git zippy install'".into()));
     }
     let cwd = env::current_dir().ok();
-    let found = track::pointer_files(&repo, paths, cwd.as_deref())?;
+    let found = checkout::pointer_files(&repo, paths, cwd.as_deref())?;
     if found.is_empty() {
         if !paths.is_empty() {
             let mut args = vec!["ls-files", "--"];
@@ -33,8 +33,8 @@ pub fn checkout(paths: &[String]) -> Result<i32> {
         println!("no pointer files to restore");
         return Ok(0);
     }
-    let status = track::checkout(&repo, &found).unwrap_or(1);
-    let left = track::pointer_files(&repo, &found, None).unwrap_or_default();
+    let status = checkout::checkout(&repo, &found).unwrap_or(1);
+    let left = checkout::pointer_files(&repo, &found, None).unwrap_or_default();
     let restored = found.iter().filter(|path| !left.contains(path) && repo.join(path).exists()).count();
     println!("restored {restored} of {} document(s)", found.len());
     Ok(if status == 0 && restored < found.len() { 1 } else { status })
@@ -54,7 +54,7 @@ pub fn convert(paths: &[String]) -> Result<i32> {
     } else {
         args.extend(paths.iter().map(String::as_str));
     }
-    let tracked = track::with_zippy_filter(&repo, &git::output(&args, &cwd, None)?)?;
+    let tracked = checkout::with_zippy_filter(&repo, &git::output(&args, &cwd, None)?)?;
     let before = staged_documents(&repo);
     for chunk in tracked.chunks(100) {
         let mut command = Command::new("git");

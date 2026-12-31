@@ -440,6 +440,9 @@ pub fn structure(name: &str) -> (Vec<u8>, &'static str) {
     match name {
         "archive_comment" => (base_zip(&[], DEFLATED, b"made by some tool"), "pointer"),
         "data_descriptors" => (written(Writer { descriptors: true, ..Default::default() }, &[]), "pointer"),
+        "bare_data_descriptors" => {
+            (written(Writer { descriptors: true, bare: true, ..Default::default() }, &[]), "pointer")
+        }
         "directory_entries" => (written(Writer::default(), &["word/", "word/media/"]), "pointer"),
         "non_ascii_part_names" => (base_zip(&[("word/media/слика ü 图.png", &png(3, 2000))], DEFLATED, b""), "pointer"),
         "level_9" => {
@@ -491,9 +494,10 @@ pub fn structure(name: &str) -> (Vec<u8>, &'static str) {
 }
 
 /// Every name `structure` knows.
-pub const STRUCTURES: [&str; 28] = [
+pub const STRUCTURES: [&str; 29] = [
     "archive_comment",
     "data_descriptors",
+    "bare_data_descriptors",
     "directory_entries",
     "non_ascii_part_names",
     "level_9",

@@ -53,6 +53,7 @@ mod golden;
 mod history;
 mod install;
 mod known_gaps;
+mod layers;
 mod lfs_login;
 mod limits;
 mod local_ref;

@@ -1,6 +1,6 @@
 use super::*;
-use crate::compression::deduce::compress;
 use crate::compression::settings::{Model, Settings};
+use crate::compression::stream::compress;
 
 #[test]
 fn only_a_whole_stream_is_described() {

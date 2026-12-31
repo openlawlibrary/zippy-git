@@ -3,8 +3,6 @@ use std::{iter, slice};
 use super::*;
 use crate::compression::patch;
 use crate::compression::settings::parse_events;
-use crate::limits;
-use crate::num::to_u64;
 
 /// Text with some repetition, so that every setting compresses it differently.
 fn sample(n: usize) -> Vec<u8> {
@@ -75,20 +73,6 @@ fn a_flush_in_the_middle_and_one_at_the_end() {
     }
 }
 
-/// More empty blocks at one place than any flushes zlib knows would leave.
-#[test]
-fn a_fit_gives_up_on_a_run_of_empty_blocks() {
-    let data = sample(50_000);
-    let model = model("zlib-6-8-15-0", "20000S");
-    let (mut at, mut target) = (0, compress(&data, &model).unwrap());
-    while target[at..at + 4] != *b"\0\0\xff\xff" {
-        at += 1;
-    }
-    target.splice(at + 4..at + 4, b"\0\0\0\xff\xff".repeat(4));
-    assert_eq!(structure(&target, to_u64(data.len())).unwrap().1[&20_000], 5);
-    assert!(fit(&data, &target, &model.settings).unwrap().is_none());
-}
-
 /// The full window is tried first; a smaller one when that comes close.
 #[test]
 fn a_smaller_window_is_found() {
@@ -149,123 +133,10 @@ fn a_stream_no_model_writes_gets_the_closest_ones() {
     assert_eq!(patch::apply_patch(&compress(&data, &model).unwrap(), &patch).unwrap(), target);
 }
 
-/// Blocks cut where these parameters would not cut them, with nothing flushed.
-#[test]
-fn a_fit_gives_up_on_other_parameters() {
-    let data = sample(400_000);
-    let written = |params: &str, events: &str| compress(&data, &model(params, events)).unwrap();
-    for (params, events, base) in [
-        ("zlib-1-8-15-0", "", "zlib-9-8-15-0"),
-        ("zlib-6-9-15-0", "", "zlib-6-1-15-0"),
-        ("zlib-6-1-15-0", "", "zlib-6-9-15-0"),
-        ("ng-6-8-15-0", "100S", "zlib-6-8-15-0"),
-    ] {
-        let got = fit(&data, &written(params, events), &settings(base)).unwrap();
-        assert!(got.is_none(), "{params} {events} as {base}");
-    }
-}
-
-#[test]
-fn a_fit_has_limits() {
-    let data = sample(5000);
-    let params = settings("zlib-6-8-15-0");
-    assert!(fit(&data, b"\xff\xff\xff", &params).unwrap().is_none(), "no deflate stream");
-    // one flush per byte: more points than a fit follows
-    let events = vec!["1S"; limits::MAX_FIT_POINTS + 1].join(",");
-    let cut = compress(&data, &model("zlib-6-8-15-0", &events)).unwrap();
-    assert!(fit(&data, &cut, &params).unwrap().is_none());
-    // many points in a large part: the budget of compressed bytes ends it
-    let large = sample(2 << 20);
-    let many = format!("{}{}", "8000S,8000F,".repeat(130), "8000S");
-    let often = compress(&large, &model("zlib-6-8-15-0", &many)).unwrap();
-    assert!(fit(&large, &often, &params).unwrap().is_none());
-}
-
 #[test]
 fn nothing_to_deduce() {
     let deduced = deduce(b"", b"", &[]).unwrap();
     assert!(deduced.model.is_none() && deduced.tried == 0 && deduced.nearest.is_empty());
-}
-
-#[test]
-fn a_model_stops_when_it_is_told_to_or_does_not_fit() {
-    let data = sample(300_000);
-    assert!(compress(&data[..100], &model("zlib-6-8-15-0", "101S")).is_err(), "event past the end");
-    for (params, events) in [
-        ("zlib-6-8-15-0", ""),
-        ("zlib-6-8-15-0", "150000S,150000F"),
-        // small buffers: a piece before each flush and before the end
-        ("zlib-6-1-15-0", ""),
-        ("zlib-6-1-15-0", "150000S"),
-    ] {
-        let model = model(params, events);
-        let mut pieces = 0;
-        assert!(
-            stream(&data, &model, &mut |_| {
-                pieces += 1;
-                true
-            })
-            .unwrap()
-        );
-        for stop in 1..=pieces {
-            let mut seen = 0;
-            assert!(
-                !stream(&data, &model, &mut |_| {
-                    seen += 1;
-                    seen < stop
-                })
-                .unwrap(),
-                "piece {stop} of {pieces}"
-            );
-            assert_eq!(seen, stop);
-        }
-    }
-}
-
-/// Streams of one compressor offered to another, or damaged near their end: a
-/// fit says no, or gives a model that writes exactly this stream.
-#[test]
-fn a_fit_is_exact_or_none() {
-    let data = sample(60_000);
-    let all = ["zlib-1-1-15-0", "zlib-6-1-15-0", "zlib-6-8-15-0", "zlib-6-9-15-0", "ng-6-8-15-0", "zlib-6-8-9-2"];
-    let mut exact = 0;
-    for params in all {
-        for events in ["", "10000S", "10000B,20000B", "10000SS,30000FF", "0S,30000PB", "60000S"] {
-            let whole = compress(&data, &model(params, events)).unwrap();
-            // the last block goes on with an empty one: still a stream of the same data
-            let mut longer = compress(&data[..50_000], &model(params, "50000S")).unwrap();
-            longer.truncate(longer.len() - 2);
-            longer.extend(compress(&data[50_000..], &model("zlib-9-8-15-0", "")).unwrap());
-            for target in [whole, longer] {
-                for base in all {
-                    let Some(model) = fit(&data, &target, &settings(base)).unwrap() else { continue };
-                    assert!(compress(&data, &model).unwrap() == target, "{params} {events} as {base}");
-                    exact += 1;
-                }
-            }
-        }
-    }
-    assert!(exact >= 25, "{exact}");
-}
-
-/// The budget can run out at any point of a fit: then the answer is none, and
-/// with enough it is the model.
-#[test]
-fn a_fit_ends_wherever_its_budget_does() {
-    let data = sample(200_000);
-    for (params, events) in
-        [("zlib-6-1-15-0", "30000S,30000F,40000SS,60000P"), ("zlib-6-8-15-0", "1000B,100000B,60000B")]
-    {
-        let model = model(params, events);
-        let target = compress(&data, &model).unwrap();
-        let mut found = Vec::new();
-        for work in (0..4_000_000).step_by(16_411) {
-            let got = fit_within(&data, &target, &model.settings, work).unwrap();
-            assert!(got.as_ref().is_none_or(|fitted| compress(&data, fitted).unwrap() == target));
-            found.push(got.is_some());
-        }
-        assert!(!found[0] && found[found.len() - 1] && found.is_sorted(), "more budget never finds less");
-    }
 }
 
 /// Hints that come again, or that name what is searched anyway, change nothing.

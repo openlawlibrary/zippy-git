@@ -19,7 +19,7 @@ use crate::integration::filter_process::packets::{PacketReader, PacketWriter};
 use crate::integration::filter_process::pool::{Done, Job, Pool};
 use crate::integration::filter_process::results::{Kept, Results};
 use crate::integration::filter_process::stdout::private_stdout;
-use crate::integration::setup;
+use crate::integration::{hooks, setup};
 use crate::num::to_i64;
 use crate::pointer;
 use crate::storage::container::{self, Fetching, StagedVersion};
@@ -248,7 +248,7 @@ pub fn after_clean(repo: &Repository, new_versions: &[StagedVersion]) {
     if !new_versions.is_empty()
         && let Some(folder) = repo.workdir()
     {
-        setup::warn_if_hooks_inactive(folder);
+        hooks::warn_if_hooks_inactive(folder);
     }
     util::best_effort(container::fold_tracking(repo));
 }

@@ -101,6 +101,9 @@ fn nothing_is_tracked() {
     let p = scenario.clone("client");
     assert!(p.git(&["zippy", "track"]).contains("Nothing is tracked"));
     assert!(p.git(&["zippy", "env"]).contains("no filter=zippy pattern in .gitattributes"));
+    // the hooks it finds are told apart
+    p.git(&["lfs", "install", "--local", "--force"]);
+    assert!(p.git(&["zippy", "env"]).contains("hook pre-push     lfs\n"));
     // the filter by hand: what is no pointer stays as it is
     let out = p.zippy(&["smudge", "a.docx"]).input("no pointer").run().check();
     assert_eq!(out.stdout(), "no pointer");

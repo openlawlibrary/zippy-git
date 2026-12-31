@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::compression::settings::{Engine, Model, Settings};
-use crate::compression::{deduce, patch, preflate};
+use crate::compression::{deduce, patch, preflate, stream};
 use crate::document::clean::archive::Item;
 use crate::limits;
 use crate::num::to_u64;
@@ -129,7 +129,7 @@ pub fn residuals(
         let default = [Model::bare(Settings { engine: Engine::Zlib, level: 6, memlevel: 8, wbits: 15, strategy: 0 })];
         let near = nearest.get(&i).filter(|list| !list.is_empty()).map_or(&default[..], Vec::as_slice);
         let (model, patch) = deduce::best_residual(data, comp, near)?.expect("at least one model is tried");
-        let have = deduce::compress(data, &model)?;
+        let have = stream::compress(data, &model)?;
         if patch::apply_patch(&have, &patch)? != comp {
             return Err(Error::new(format!("residual for {} does not rebuild it", item.entry.name)));
         }

@@ -6,7 +6,7 @@ use std::path::Path;
 use super::{VERSION, repo_dir};
 use crate::compression::{preflate, profiles, zlib};
 use crate::git;
-use crate::integration::{setup, track};
+use crate::integration::{hooks, track};
 use crate::pointer;
 use crate::storage::container;
 use crate::text;
@@ -26,7 +26,7 @@ pub fn env() -> i32 {
 
 /// Versions, and the filter's configuration.
 fn program() {
-    println!("git-zippy {VERSION}   binary {}", setup::exe().display());
+    println!("git-zippy {VERSION}   binary {}", hooks::exe().display());
     println!(
         "pointers    writes {}, reads {}.0 and later",
         pointer::format_version(pointer::VERSION),
@@ -70,10 +70,10 @@ fn attributes(repo: &Path) {
 
 /// Whether the hooks run zippy and a fetch brings the parts.
 fn hooks_and_remotes(repo: &Path) {
-    let folder = setup::hooks_dir(repo);
-    for name in setup::HOOK_NAMES {
+    let folder = hooks::hooks_dir(repo);
+    for name in hooks::HOOK_NAMES {
         let state = match &folder {
-            Some(path) => setup::classify_hook(&path.join(name)).to_string(),
+            Some(path) => hooks::classify_hook(&path.join(name)).to_string(),
             None => "core.hooksPath is set".to_owned(),
         };
         println!("hook {name:<12} {state}");

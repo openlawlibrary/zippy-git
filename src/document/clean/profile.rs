@@ -4,7 +4,9 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ptr;
 
-use crate::compression::breaks::{self, Breaks, EmptyBlocks};
+use crate::compression::blocks::{BlockEnds, EmptyBlocks};
+use crate::compression::breaks::Breaks;
+use crate::compression::fit::fit_breaks;
 use crate::compression::profiles::{self, Flush, Profile, Shape};
 use crate::document::clean::archive::Item;
 use crate::util::Result;
@@ -44,7 +46,8 @@ fn deflated_streams<'items, 'doc>(items: &'items [Item<'doc>]) -> Vec<Stream<'it
     deflated
         .into_iter()
         .map(|(index, item)| {
-            let empty = breaks::empty_blocks(item.comp, item.unpacked).unwrap_or_else(|err| {
+            let scanned = BlockEnds::scan(item.comp, item.unpacked).map(|blocks| blocks.repeated());
+            let empty = scanned.unwrap_or_else(|err| {
                 warning!("block scan failed for {}: {}", item.entry.name, err);
                 EmptyBlocks::default()
             });
@@ -67,7 +70,7 @@ fn fit_entry(stream: &Stream, profile: &Profile, allow_fit: bool) -> Result<Opti
     if !(allow_fit && profiles::fittable(profile)) {
         return Ok(None);
     }
-    Ok(breaks::fit_breaks(raw, comp, &profile.settings)?.map(Breaks::block_ends))
+    Ok(fit_breaks(raw, comp, &profile.settings)?.map(Breaks::block_ends))
 }
 
 /// A profile that reproduces an entry.

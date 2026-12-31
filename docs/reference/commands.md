@@ -41,7 +41,7 @@ Writes the filter configuration, naming the binary that runs the command by its 
 | `--local` | Write to the current repository's config instead of `~/.gitconfig`. Fails with status 1 outside a repository. |
 | `--force` | Inside a repository, rewrite its hooks even if they are not zippy-git's or git-lfs's. |
 
-Writes these keys (see [Configuration](configuration.md#git-configuration)): `filter.zippy.clean`, `filter.zippy.smudge`, `filter.zippy.process`, `filter.zippy.required`. Removes a `zippy.python` left by the Python extension.
+Writes these keys (see [Configuration](configuration.md#git-configuration)): `filter.zippy.clean`, `filter.zippy.smudge`, `filter.zippy.process`, `filter.zippy.required`.
 
 Prints `git zippy <version>: filter configured (<where>), binary <path>`.
 

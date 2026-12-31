@@ -175,7 +175,7 @@ macro_rules! golden_tests {
 golden_tests! {
     chromium_zlib_1 chromium_zlib_6 docx_image_in_git docx_image_in_lfs docx_small docx_stored docx_zipfile_9
     epub_small infozip_1 infozip_9 mixed_producers odt_small original_in_lfs sharepoint_like word_like
-    word_web_like zip_archive_comment zip_bytes_before zip_bytes_between zip_bzip2 zip_data_descriptors
+    word_web_like zip_archive_comment zip_bare_data_descriptors zip_bytes_before zip_bytes_between zip_bzip2 zip_data_descriptors
     zip_directory_entries zip_duplicate_names zip_empty_deflate_data zip_encrypted_entry zip_header_flags_differ
     zip_header_times_differ zip_level_9 zip_lzma zip_non_ascii_part_names zip_not_a_zip zip_part_and_folder
     zip_stub_prepended zip_trailing_bytes zip_truncated_deflate zip_unknown_full_flushes

@@ -1,6 +1,7 @@
 use std::ptr;
 
 use super::*;
+use crate::compression::settings::{Engine, FlushMode, Settings};
 
 /// zlib's own defaults, for a raw stream.
 fn defaults(engine: Engine) -> Settings {
@@ -67,7 +68,7 @@ fn unpacking_a_whole_a_cut_and_a_damaged_stream() {
     let err = inflate_raw(b"\x07", 10, 100).unwrap_err();
     assert_eq!(err.message, "Error -3 while decompressing data: invalid block type");
     assert!(inflate_raw(&comp, 0, 1000).unwrap_err().message.contains("far more"));
-    assert_eq!(message(ptr::null()), "");
+    assert_eq!(inflate::message(ptr::null()), "");
 }
 
 #[test]
@@ -90,7 +91,7 @@ fn block_ends_of_a_stream() {
     let mut copy = whole.copy().unwrap();
     seen.extend(copy.feed(&out[4..]).unwrap());
     assert_eq!(seen, ends[..seen.len()]);
-    assert!(copy.feed(b"more").unwrap().is_empty() && copy.ended && copy.feed(b"more").unwrap().is_empty());
+    assert!(copy.feed(b"more").unwrap().is_empty() && copy.feed(b"more").unwrap().is_empty());
     assert_eq!(whole.feed(b"").unwrap(), Vec::<u64>::new());
     BlockInflater::new(6).unwrap().feed(b"\x07").unwrap_err();
     // room for 3 of 6 bytes

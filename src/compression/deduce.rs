@@ -7,578 +7,52 @@
 //! gives the same part another pointer.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{self, AtomicUsize};
 use std::time::{Duration, Instant};
 
+use crate::compression::blocks::BlockEnds;
+use crate::compression::candidates::candidates;
+use crate::compression::fit::fit;
 use crate::compression::patch::make_patch;
-use crate::compression::profiles;
 use crate::compression::settings::{Engine, Event, FlushMode, Model, Settings};
-use crate::compression::zlib::{BlockInflater, Deflater, scan_boundaries};
-use crate::limits;
+use crate::compression::stream::{Compare, compress, run};
+use crate::compression::zlib::Deflater;
 use crate::log::{self, Level};
-use crate::num::{to_i64, to_u64, to_usize};
+use crate::num::{to_i64, to_u64};
 use crate::threads;
-use crate::util::{self, Error, Result, common_prefix};
+use crate::util::{self, Result, common_prefix};
 
-/// Input piece size when compressing: the same as for profiles.
-pub const STREAM_CHUNK: usize = profiles::STREAM_CHUNK;
 /// Input piece size while scoring (a wrong candidate stops sooner).
-pub const SCORE_CHUNK: usize = 4096;
-
-/// The engines, in the order in which the search tries them.
-pub const CANONICAL_ENGINES: [Engine; 2] = [Engine::Zlib, Engine::Ng];
-/// Compression levels in search order: the default one first, then the usual others.
-pub const CANONICAL_LEVELS: [i32; 10] = [6, 1, 9, 5, 4, 3, 2, 7, 8, 0];
-/// zlib's memLevel in search order; it decides after how many symbols a block ends.
-pub const CANONICAL_MEMLEVELS: [i32; 9] = [8, 9, 7, 6, 5, 4, 3, 2, 1];
-/// Window sizes in search order, as powers of two.
-pub const CANONICAL_WBITS: [i32; 7] = [15, 14, 13, 12, 11, 10, 9];
-/// zlib's strategy numbers in search order: default, filtered, fixed codes, Huffman only, run lengths.
-pub const CANONICAL_STRATEGIES: [i32; 5] = [0, 1, 4, 2, 3];
+const SCORE_CHUNK: usize = 4096;
 
 /// How many of the best candidates are fitted with flushes after the search.
 const FIT_CANDIDATES: usize = 6;
-/// Most flushes tried between the last data and the end of the stream.
-const MAX_TAIL: usize = 3;
-/// Flush points a choice of flushes is followed past, to see which choice goes on best.
-const LOOKAHEAD_POINTS: usize = 2;
 /// How many of the closest models are tried for the smallest residual.
-pub const RESIDUAL_CANDIDATES: usize = 8;
+const RESIDUAL_CANDIDATES: usize = 8;
 /// How many of the best settings are tried again with smaller windows.
 const COARSE_KEEP: usize = 4;
 /// Fewer matching bytes than this from the best candidate: a closer search is not worth it.
 const GIVE_UP: i64 = 32;
-/// Flushes that leave an empty block behind (all but `Block`).
-const EMPTY_MODES: &[FlushMode] = &[FlushMode::Sync, FlushMode::Full, FlushMode::Partial];
-/// The flushes tried before the end of the stream.
-const TAIL_MODES: &[FlushMode] = &[FlushMode::Sync, FlushMode::Partial, FlushMode::Full, FlushMode::Block];
-
-/// Compresses `data[start..end]` in pieces of `chunk` bytes, appending to `out`.
-#[expect(clippy::indexing_slicing, reason = "Callers pass offsets inside the data, the smaller one first")]
-fn feed(deflater: &mut Deflater, data: &[u8], start: usize, end: usize, chunk: usize, out: &mut Vec<u8>) -> Result<()> {
-    for piece in data[start..end].chunks(chunk) {
-        deflater.compress(piece, out)?;
-    }
-    Ok(())
-}
-
-/// Makes the flushes `modes`, appending to `out`.
-fn flushes(deflater: &mut Deflater, modes: &[FlushMode], out: &mut Vec<u8>) -> Result<()> {
-    for &mode in modes {
-        deflater.flush(mode, out)?;
-    }
-    Ok(())
-}
-
-/// Raw deflate for `data` under `model`, handed to `sink` as it is produced
-/// (sink returns false to stop).
-#[expect(clippy::indexing_slicing, reason = "Each event is checked against the one before and the data's end")]
-pub fn stream(data: &[u8], model: &Model, sink: crate::compression::profiles::Sink) -> Result<bool> {
-    let mut deflater = Deflater::new(&model.settings)?;
-    let mut buf = Vec::with_capacity(STREAM_CHUNK);
-    let mut prev = 0_usize;
-    for event in &model.events {
-        let off = to_usize(event.at);
-        if off < prev || off > data.len() {
-            return Err(Error::new(format!("event at {off} out of order or past the end of the data")));
-        }
-        for piece in data[prev..off].chunks(STREAM_CHUNK) {
-            buf.clear();
-            deflater.compress(piece, &mut buf)?;
-            if !buf.is_empty() && !sink(&buf) {
-                return Ok(false);
-            }
-        }
-        for &mode in &event.modes {
-            buf.clear();
-            deflater.flush(mode, &mut buf)?;
-            if !buf.is_empty() && !sink(&buf) {
-                return Ok(false);
-            }
-        }
-        prev = off;
-    }
-    for piece in data[prev..].chunks(STREAM_CHUNK) {
-        buf.clear();
-        deflater.compress(piece, &mut buf)?;
-        if !buf.is_empty() && !sink(&buf) {
-            return Ok(false);
-        }
-    }
-    buf.clear();
-    deflater.finish(&mut buf)?;
-    Ok(buf.is_empty() || sink(&buf))
-}
-
-/// The whole stream `model` writes for `data`.
-pub fn compress(data: &[u8], model: &Model) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len() / 3 + 64);
-    stream(data, model, &mut |bytes| {
-        out.extend_from_slice(bytes);
-        true
-    })?;
-    Ok(out)
-}
-
-// --- the search -------------------------------------------------------------------
-
-/// The smallest window that reaches over the whole part: larger ones write the same stream.
-fn effective_wbits(unpacked: usize) -> i32 {
-    for wbits in 9..16 {
-        if unpacked + 262 <= (1_usize << wbits) {
-            return wbits;
-        }
-    }
-    15
-}
-
-/// Every parameter set worth trying, in canonical order.
-pub fn candidates(unpacked: usize) -> Vec<Settings> {
-    let eff = effective_wbits(unpacked);
-    let windows: Vec<i32> = CANONICAL_WBITS.iter().copied().filter(|&wbits| wbits == 15 || wbits < eff).collect();
-    let mut out = Vec::new();
-    for engine in CANONICAL_ENGINES {
-        for strategy in CANONICAL_STRATEGIES {
-            for level in CANONICAL_LEVELS {
-                if (strategy == 2 || strategy == 3) && level != 6 {
-                    continue;
-                }
-                if strategy == 1 && engine == Engine::Zlib && level < 4 {
-                    continue;
-                }
-                if level == 0 && strategy != 0 {
-                    continue;
-                }
-                for memlevel in CANONICAL_MEMLEVELS {
-                    for &wbits in &windows {
-                        if (strategy == 2 || strategy == 3) && wbits != 15 {
-                            continue;
-                        }
-                        out.push(Settings { engine, level, memlevel, wbits, strategy });
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-/// (distinct block ends inside the part, {offset: empty blocks there},
-/// empty blocks at the very end) from one inflate pass.
-pub fn structure(target: &[u8], unpacked: u64) -> Result<(Vec<u64>, BTreeMap<u64, usize>, usize)> {
-    let mut count: BTreeMap<u64, usize> = BTreeMap::new();
-    for offset in scan_boundaries(target, unpacked)? {
-        *count.entry(offset).or_default() += 1;
-    }
-    let mut want: Vec<u64> = Vec::new();
-    let mut empties: BTreeMap<u64, usize> = BTreeMap::new();
-    for (&offset, &ends) in count.range(..unpacked) {
-        want.push(offset);
-        // where data ends a block, one of the ends there is that block's; at 0 all are empty blocks
-        let empty = if offset == 0 { ends } else { ends - 1 };
-        if empty > 0 {
-            empties.insert(offset, empty);
-        }
-    }
-    let tail = count.get(&unpacked).copied().unwrap_or(1).saturating_sub(1);
-    Ok((want, empties, tail))
-}
-
-/// Every sequence of `length` flushes from `choice`, in the order of `choice`.
-fn sequences(choice: &[FlushMode], length: usize) -> Vec<Vec<FlushMode>> {
-    let mut out = vec![Vec::new()];
-    for _ in 0..length {
-        out = out
-            .iter()
-            .flat_map(|start: &Vec<FlushMode>| choice.iter().map(|&mode| [start.as_slice(), &[mode]].concat()))
-            .collect();
-    }
-    out
-}
-
-/// Flush sequences to try before the end of the stream, shortest first.
-fn tails(n_empty: usize) -> Vec<Vec<FlushMode>> {
-    (0..=MAX_TAIL.min(n_empty + 1)).flat_map(|length| sequences(TAIL_MODES, length)).collect()
-}
-
-/// Whether `bytes` is not what `target` has from `at` on.
-#[expect(clippy::indexing_slicing, reason = "Both ends are cut to the target's length")]
-fn differs(target: &[u8], at: usize, bytes: &[u8]) -> bool {
-    let end = (at + bytes.len()).min(target.len());
-    target[at.min(end)..end] != *bytes
-}
-
-/// Takes `bytes` off what a fit may still compress; false when that is not enough.
-fn spend(work: &mut u64, bytes: usize) -> bool {
-    let Some(left) = work.checked_sub(to_u64(bytes)) else {
-        return false;
-    };
-    *work = left;
-    true
-}
-
-/// The events that make `base`'s parameters reproduce `target`, or None.
-pub fn fit(data: &[u8], target: &[u8], base: &Settings) -> Result<Option<Model>> {
-    fit_within(data, target, base, limits::fit_budget(data.len()))
-}
-
-/// `work`: the bytes all rounds and lookaheads together may compress.
-fn fit_within(data: &[u8], target: &[u8], base: &Settings, work: u64) -> Result<Option<Model>> {
-    let Ok((want, empties, tail_empty)) = structure(target, to_u64(data.len())) else {
-        return Ok(None);
-    };
-    // one round per flush point, each with a lookahead: bounded work, or the residual tier
-    if want.len() + empties.len() > limits::MAX_FIT_POINTS {
-        return Ok(None);
-    }
-    let mut fit = Fit {
-        data,
-        target,
-        settings: *base,
-        want,
-        empties,
-        work,
-        events: Vec::new(),
-        snap: Deflater::new(base)?,
-        snap_in: 0,
-        snap_len: 0,
-        parked: BlockInflater::new(data.len())?,
-    };
-    let tails_list = tails(tail_empty);
-    // each round takes at least one flush point off the list, and none is left at the end
-    loop {
-        let Some(mut ahead) = fit.run_on()? else {
-            return Ok(None);
-        };
-        if !ahead.diverged {
-            if let Some(model) = fit.ending(&ahead, &tails_list)? {
-                return Ok(Some(model));
-            }
-            ahead.finish()?;
-        }
-        let Some(point) = fit.next_point(ahead)? else {
-            return Ok(None);
-        };
-        if !fit.flush_at(point)? {
-            return Ok(None);
-        }
-    }
-}
-
-/// A fit under way: the events found so far, and the compressor as it stands
-/// after the last of them. Up to there its output is the target's.
-struct Fit<'data> {
-    /// The plain part.
-    data: &'data [u8],
-    /// The stream to reproduce.
-    target: &'data [u8],
-    /// The compressor's settings; a fit only looks for the flushes.
-    settings: Settings,
-    /// Block ends inside the part, going up.
-    want: Vec<u64>,
-    /// How many empty blocks the target has at an offset: what flushes leave behind.
-    empties: BTreeMap<u64, usize>,
-    /// Bytes that may still be compressed.
-    work: u64,
-    /// The flushes found so far.
-    events: Vec<Event>,
-    /// The compressor after the last of these flushes.
-    snap: Deflater,
-    /// Bytes of `data` that `snap` has read.
-    snap_in: usize,
-    /// Bytes of `target` that `snap` has written.
-    snap_len: usize,
-    /// An inflater that has read those bytes.
-    parked: BlockInflater,
-}
-
-/// A copy of the fit's compressor that runs on without another flush.
-struct Ahead {
-    /// The compressor.
-    deflater: Deflater,
-    /// What it wrote after the last flush found.
-    out: Vec<u8>,
-    /// Bytes of the data it has read.
-    pos: usize,
-    /// Its output is no longer the target's.
-    diverged: bool,
-    /// The stream is ended; nothing more comes.
-    finished: bool,
-}
-
-impl Ahead {
-    /// Ends the stream.
-    fn finish(&mut self) -> Result<()> {
-        self.finished = true;
-        self.deflater.finish(&mut self.out)
-    }
-}
-
-impl Fit<'_> {
-    /// Hands `ahead` the next piece of the data; false when the budget is spent.
-    #[expect(clippy::indexing_slicing, reason = "Both ends are inside the data")]
-    fn step(&mut self, ahead: &mut Ahead) -> Result<bool> {
-        // every byte the rounds compress is charged, the last piece as a full one
-        if !spend(&mut self.work, STREAM_CHUNK) {
-            return Ok(false);
-        }
-        let end = (ahead.pos + STREAM_CHUNK).min(self.data.len());
-        ahead.deflater.compress(&self.data[ahead.pos..end], &mut ahead.out)?;
-        ahead.pos = end;
-        Ok(true)
-    }
-
-    /// Compresses on from the last flush, to the first difference or the end
-    /// of the data. None when the budget is spent.
-    #[expect(clippy::indexing_slicing, reason = "The output only grows, so its earlier length is inside")]
-    fn run_on(&mut self) -> Result<Option<Ahead>> {
-        let mut ahead = Ahead {
-            deflater: self.snap.try_clone()?,
-            out: Vec::new(),
-            pos: self.snap_in,
-            diverged: false,
-            finished: false,
-        };
-        while ahead.pos < self.data.len() && !ahead.diverged {
-            let before = ahead.out.len();
-            if !self.step(&mut ahead)? {
-                return Ok(None);
-            }
-            if ahead.out.len() > before {
-                ahead.diverged = differs(self.target, self.snap_len + before, &ahead.out[before..]);
-            }
-        }
-        Ok(Some(ahead))
-    }
-
-    /// The finished model, when no flush inside the part is missing: then one
-    /// of `tails_list` before the end gives the rest of the target.
-    fn ending(&self, ahead: &Ahead, tails_list: &[Vec<FlushMode>]) -> Result<Option<Model>> {
-        for tail in tails_list {
-            let mut deflater = ahead.deflater.try_clone()?;
-            let mut bytes = ahead.out.clone();
-            flushes(&mut deflater, tail, &mut bytes)?;
-            deflater.finish(&mut bytes)?;
-            if self.snap_len + bytes.len() == self.target.len() && !differs(self.target, self.snap_len, &bytes) {
-                let mut events = self.events.clone();
-                if !tail.is_empty() {
-                    events.push(Event { at: to_u64(self.data.len()), modes: tail.clone() });
-                }
-                return Ok(Some(Model { settings: self.settings, events }));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Where the next flush must be: the first block end of the target that
-    /// the compressor does not make by itself, or that has empty blocks. None
-    /// when there is no such place, when the compressor ends a block that the
-    /// target does not, or when the budget is spent.
-    #[expect(clippy::indexing_slicing, reason = "The output only grows, so its earlier length is inside")]
-    fn next_point(&mut self, mut ahead: Ahead) -> Result<Option<u64>> {
-        let start = to_u64(self.snap_in);
-        let inside = start + 1..to_u64(self.data.len());
-        let wanted: Vec<u64> = self
-            .want
-            .iter()
-            .copied()
-            .filter(|&at| at > start || (at == 0 && self.events.is_empty() && start == 0))
-            .collect();
-        let mut probe = self.parked.copy()?;
-        // block ends of the compressor's own output
-        let mut reached = BTreeSet::new();
-        let mut fed = 0_usize;
-        loop {
-            reached.extend(probe.feed(&ahead.out[fed..])?.into_iter().filter(|at| inside.contains(at)));
-            fed = ahead.out.len();
-            let matching = wanted
-                .iter()
-                .zip(&reached)
-                .take_while(|&(at, own)| at == own && !self.empties.contains_key(at))
-                .count();
-            if matching < reached.len() || ahead.finished {
-                let own = reached.iter().nth(matching);
-                return Ok(wanted.get(matching).copied().filter(|at| own.is_none_or(|end| end >= at)));
-            }
-            if ahead.pos < self.data.len() {
-                if !self.step(&mut ahead)? {
-                    return Ok(None);
-                }
-            } else {
-                ahead.finish()?;
-            }
-        }
-    }
-
-    /// The flushes that can leave the blocks the target has at `point`, those
-    /// of the last event first: a producer mostly does the same every time.
-    fn options(&self, point: u64) -> Vec<Vec<FlushMode>> {
-        let mut options: Vec<Vec<FlushMode>> = match self.empties.get(&point) {
-            Some(&count) if count <= 3 => sequences(EMPTY_MODES, count),
-            Some(_) => Vec::new(),
-            None => vec![vec![FlushMode::Block]],
-        };
-        if let Some(last) = self.events.last()
-            && let Some(i) = options.iter().position(|option| *option == last.modes)
-        {
-            let option = options.remove(i);
-            options.insert(0, option);
-        }
-        options
-    }
-
-    /// Adds the flushes at `point` after which the target is followed
-    /// furthest, of equally good ones the first. False when none fits or the
-    /// budget is spent.
-    fn flush_at(&mut self, point: u64) -> Result<bool> {
-        let at = to_usize(point);
-        let options = self.options(point);
-        let single = options.len() == 1;
-        let mut best: Option<(usize, Vec<FlushMode>, Deflater, Vec<u8>)> = None;
-        for modes in options {
-            let mut deflater = self.snap.try_clone()?;
-            let mut piece = Vec::new();
-            if !spend(&mut self.work, at - self.snap_in) {
-                return Ok(false);
-            }
-            feed(&mut deflater, self.data, self.snap_in, at, STREAM_CHUNK, &mut piece)?;
-            flushes(&mut deflater, &modes, &mut piece)?;
-            let after = self.snap_len + piece.len();
-            if differs(self.target, self.snap_len, &piece) || after > self.target.len() {
-                continue;
-            }
-            if single {
-                best = Some((0, modes, deflater, piece));
-                break;
-            }
-            let Some(reach) = lookahead(&deflater, self.data, at, self.target, after, &self.empties, &mut self.work)?
-            else {
-                return Ok(false);
-            };
-            if best.as_ref().is_none_or(|current| reach > current.0) {
-                best = Some((reach, modes, deflater, piece));
-            }
-        }
-        let Some((_, modes, deflater, piece)) = best else {
-            return Ok(false);
-        };
-        self.events.push(Event { at: point, modes });
-        self.parked.feed(&piece)?;
-        self.snap = deflater;
-        self.snap_in = at;
-        self.snap_len += piece.len();
-        Ok(true)
-    }
-}
-
-/// Bytes of target[at..] matched by continuing `deflater` over the next
-/// `LOOKAHEAD_POINTS` flush points of the original.
-/// None when the fit's budget of compressed bytes is spent.
-#[expect(clippy::indexing_slicing, reason = "The start is cut to the target's length")]
-fn lookahead(
-    deflater: &Deflater,
-    data: &[u8],
-    start: usize,
-    target: &[u8],
-    at: usize,
-    empties: &BTreeMap<u64, usize>,
-    work: &mut u64,
-) -> Result<Option<usize>> {
-    let matched = |out: &[u8]| common_prefix(out, &target[at.min(target.len())..]);
-    let mut look = deflater.try_clone()?;
-    let mut out = Vec::new();
-    let mut pos = start;
-    let points: Vec<usize> = empties
-        .keys()
-        .map(|&offset| to_usize(offset))
-        .filter(|&offset| offset > start)
-        .take(LOOKAHEAD_POINTS)
-        .collect();
-    let mut broke = false;
-    for offset in points {
-        if !spend(work, offset - pos) {
-            return Ok(None);
-        }
-        feed(&mut look, data, pos, offset, STREAM_CHUNK, &mut out)?;
-        look.flush(FlushMode::Sync, &mut out)?;
-        pos = offset;
-        if differs(target, at, &out) {
-            broke = true;
-            break;
-        }
-    }
-    if !broke && (pos < data.len() || out.is_empty()) {
-        // to the end of the data, but no further than the first byte that
-        // differs: the answer is the length of the common prefix either way
-        while pos < data.len() && !broke {
-            let offset = (pos + STREAM_CHUNK).min(data.len());
-            if !spend(work, offset - pos) {
-                return Ok(None);
-            }
-            feed(&mut look, data, pos, offset, STREAM_CHUNK, &mut out)?;
-            pos = offset;
-            broke = differs(target, at, &out);
-        }
-        if !broke {
-            // the original may have flushed here too: its last data block is not marked as final then
-            let mut flushed = out.clone();
-            look.try_clone()?.flush(FlushMode::Sync, &mut flushed)?;
-            look.finish(&mut out)?;
-            return Ok(Some(matched(&out).max(matched(&flushed))));
-        }
-    }
-    Ok(Some(matched(&out)))
-}
 
 /// How many leading bytes of `target` the model's parameters reproduce.
-#[expect(
-    clippy::indexing_slicing,
-    reason = "The events come from the target's own block ends: going up, inside the data; the rest is cut to length"
-)]
 fn score_model(data: &[u8], target: &[u8], model: &Model) -> Result<usize> {
     let mut deflater = Deflater::new(&model.settings)?;
-    let mut pos = 0_usize;
-    let mut prev = 0_usize;
-    let mut buf = Vec::with_capacity(SCORE_CHUNK * 2);
-    // A piece that disagrees ends the score.
-    macro_rules! check {
-        () => {
-            if differs(target, pos, &buf) {
-                return Ok(pos + common_prefix(&buf, &target[pos.min(target.len())..]));
-            }
-            pos += buf.len();
-        };
+    let mut compared = Compare::new(target);
+    if !run(&mut deflater, data, &model.events, SCORE_CHUNK, &mut |bytes| compared.feed(bytes))? {
+        return Ok(compared.prefix);
     }
-    for event in &model.events {
-        let off = to_usize(event.at);
-        for piece in data[prev..off].chunks(SCORE_CHUNK) {
-            buf.clear();
-            deflater.compress(piece, &mut buf)?;
-            check!();
-        }
-        for &mode in &event.modes {
-            buf.clear();
-            deflater.flush(mode, &mut buf)?;
-            check!();
-        }
-        prev = off;
-    }
-    for piece in data[prev..].chunks(SCORE_CHUNK) {
-        buf.clear();
-        deflater.compress(piece, &mut buf)?;
-        check!();
-    }
-    let rest = &target[pos.min(target.len())..];
+    let (_, rest) = target.split_at(compared.pos);
     let mut other = deflater.try_clone()?;
-    let mut fin = Vec::new();
-    deflater.finish(&mut fin)?;
-    if fin == rest {
+    let mut end = Vec::new();
+    deflater.finish(&mut end)?;
+    if end == rest {
         return Ok(target.len());
     }
-    let mut sync = Vec::new();
-    other.flush(FlushMode::Sync, &mut sync)?;
-    Ok(pos + common_prefix(&fin, rest).max(common_prefix(&sync, rest)))
+    // the original may have flushed here first: its last data block is not marked as final then
+    let mut flushed = Vec::new();
+    other.flush(FlushMode::Sync, &mut flushed)?;
+    Ok(compared.pos + common_prefix(&end, rest).max(common_prefix(&flushed, rest)))
 }
 
 /// The outcome of the search for one stream.
@@ -712,8 +186,8 @@ fn deduce_timed(data: &[u8], target: &[u8], hints: &[Model], marks: &mut Marks) 
 /// there is no such place.
 fn event_guesses(data: &[u8], target: &[u8]) -> Vec<Vec<Event>> {
     let mut points: Vec<(u64, usize)> = Vec::new();
-    if let Ok((_, empties, _)) = structure(target, to_u64(data.len())) {
-        points.extend(empties.into_iter().filter(|point| point.1 <= 3));
+    if let Ok(blocks) = BlockEnds::scan(target, to_u64(data.len())) {
+        points.extend(blocks.empty_inside().into_iter().filter(|point| point.1 <= 3));
     }
     if points.is_empty() {
         return vec![Vec::new()];

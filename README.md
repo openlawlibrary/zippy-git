@@ -49,14 +49,17 @@ The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides
 | Path | Holds |
 |---|---|
 | `src/cli/` | the command line: one file per group of commands |
-| `src/document/` | a document to parts and a pointer (`clean`), and back (`smudge`); the pointer format (`pointer`) |
-| `src/compression/` | which compressor wrote a part: known programs (`profiles`), a search (`deduce`, `breaks`), corrections (`preflate`) |
+| `src/integration/` | how git calls zippy: set-up, hooks, `.gitattributes`, the filter process |
+| `src/document/` | a document to parts and a pointer (`clean`), and back (`smudge`) |
 | `src/storage/` | where parts are kept: the container in git, with its hooks, `verify`, `sync` and `prune`; Git LFS |
-| `src/integration/` | how git calls zippy: set-up, `.gitattributes`, the filter process |
+| `src/pointer.rs`, `src/pointer/` | the pointer format: what a pointer says, its parser and its writer |
+| `src/compression/` | which compressor wrote a part: known programs (`profiles`), a search (`deduce`), its flushes (`fit`), corrections (`preflate`) |
 | the other files in `src/` | what all of these use: running git (`git`), text for people (`text`), limits, threads, the log |
 | `benches/` | `cargo perf`, which compares the speed of two versions |
 | `tests/` | the test suite and the saved documents it compares with |
 | `packaging/` | the downloads: build script, install scripts and their tests |
+
+Each folder of `src/` uses only what stands below it in the table; a test (`layers`) checks that.
 
 ## License
 

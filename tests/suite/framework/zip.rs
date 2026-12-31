@@ -235,6 +235,8 @@ pub struct Writer<'a> {
     pub comment: &'a [u8],
     /// Sizes and CRC after the data, as when writing to a pipe.
     pub descriptors: bool,
+    /// These without the signature that may stand before them.
+    pub bare: bool,
     /// Zip64 sizes in every local header, though the parts are small.
     pub zip64: bool,
 }
@@ -271,7 +273,8 @@ impl Writer<'_> {
             }
             out.extend(&comp);
             if self.descriptors {
-                u32s(&mut out, &[0x0807_4B50, sizes[0], sizes[1]]);
+                u32s(&mut out, if self.bare { &[] } else { &[0x0807_4B50] });
+                u32s(&mut out, &[sizes[0], sizes[1]]);
                 u32s(&mut out, if self.zip64 { &[0][..] } else { &[] });
                 u32s(&mut out, &[sizes[2]]);
                 u32s(&mut out, if self.zip64 { &[0][..] } else { &[] });

@@ -1,7 +1,7 @@
 //! Running git, and finding the repository it is working on.
 //!
 //! Three calls start git themselves, because they pass its messages on or
-//! limit what they read: `cli::documents::convert`, `track::checkout` and
+//! limit what they read: `cli::documents::convert`, `checkout::checkout` and
 //! the download in `storage::lfs`.
 
 use std::ffi::OsString;
@@ -99,4 +99,11 @@ pub fn path_from_bytes(bytes: &[u8]) -> OsString {
 #[cfg(not(unix))]
 pub fn path_from_bytes(bytes: &[u8]) -> OsString {
     text(bytes).into()
+}
+
+/// The path git gives `name`, a file or folder of the git dir.
+pub fn path_in_git_dir(repo_dir: &Path, name: &str) -> Option<PathBuf> {
+    let said = run(&["rev-parse", "--git-path", name], Some(repo_dir)).1;
+    let path = said.trim();
+    if path.is_empty() { None } else { Some(repo_dir.join(path)) }
 }

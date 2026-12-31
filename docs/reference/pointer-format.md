@@ -1,6 +1,6 @@
 # Pointer file format 1.0
 
-For each tracked document, git stores a pointer: a UTF-8 text file with one fact per line. `src/document/pointer.rs` and the folder beside it hold the writer and the parser. This page describes 1.0, the only version.
+For each tracked document, git stores a pointer: a UTF-8 text file with one fact per line. `src/pointer.rs` and the folder beside it hold the writer and the parser. This page describes 1.0, the only version.
 
 ## Example
 

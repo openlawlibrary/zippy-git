@@ -5,12 +5,12 @@ use std::path::Path;
 
 use super::{VERSION, repo_dir};
 use crate::git;
-use crate::integration::{setup, track};
+use crate::integration::{checkout, hooks, setup, track};
 use crate::util::{Error, Result};
 
 /// What git's config runs for the filter command `sub`.
 fn filter_value(sub: &str) -> String {
-    let exe = setup::exe();
+    let exe = hooks::exe();
     format!("\"{}\" {sub}", exe.display())
 }
 
@@ -47,11 +47,10 @@ pub fn install(local: bool, force: bool) -> Result<i32> {
             return Err(Error::new(format!("git config {scope} {key} failed; nothing more was changed")));
         }
     }
-    git::run(&["config", scope, "--unset", "zippy.python"], None);
     println!(
         "git zippy {VERSION}: filter configured ({}), binary {}",
         if local { "this repository" } else { "~/.gitconfig" },
-        setup::exe().display()
+        hooks::exe().display()
     );
     if let Some(repo_dir) = &repo {
         let uses = !track::zippy_lines(repo_dir).is_empty();
@@ -61,10 +60,10 @@ pub fn install(local: bool, force: bool) -> Result<i32> {
             }
         }
         if uses
-            && let Ok(found) = track::pointer_files(repo_dir, &[], None)
+            && let Ok(found) = checkout::pointer_files(repo_dir, &[], None)
             && !found.is_empty()
         {
-            for line in track::report(&found) {
+            for line in checkout::report(&found) {
                 println!("  {line}");
             }
         }
@@ -79,7 +78,6 @@ pub fn install(local: bool, force: bool) -> Result<i32> {
 pub fn uninstall(local: bool) -> i32 {
     let scope = if local { "--local" } else { "--global" };
     git::run(&["config", scope, "--remove-section", "filter.zippy"], None);
-    git::run(&["config", scope, "--unset", "zippy.python"], None);
     println!("filter configuration removed ({})", if local { "this repository" } else { "~/.gitconfig" });
     if let Some(repo) = repo_dir() {
         for step in setup::remove_repo(&repo) {

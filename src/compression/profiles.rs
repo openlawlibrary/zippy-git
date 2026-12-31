@@ -1,26 +1,16 @@
 //! Compression profiles and Word's tuned zlib: the one place a profile becomes deflate bytes.
 //! Clean verifies with it and smudge rebuilds with it.
-//!
-//! Every generator here hands its output to a `sink` as it is produced; the
-//! sink returns false to stop early (a comparison against the original stops
-//! at the first block that differs).
 
 use std::fmt;
-use std::iter;
 use std::sync::OnceLock;
 
-use crate::compression::breaks::{self, Breaks};
-use crate::compression::settings::{Engine, FlushMode, Settings, canonical_int};
+use crate::compression::breaks::Breaks;
+use crate::compression::settings::{Engine, Event, FlushMode, Settings, canonical_int};
+use crate::compression::stream::{Compare, Sink, stream, stream_to_vec};
 use crate::compression::zlib::Deflater;
 use crate::json::{self, Json};
-use crate::num::{to_u64, to_usize};
-use crate::util::{Error, Result, common_prefix};
-
-/// Input is fed to compressors in pieces of this size.
-pub const STREAM_CHUNK: usize = 1 << 16;
-
-/// Receives the output piece by piece; returns false to stop.
-pub type Sink<'data> = &'data mut dyn FnMut(&[u8]) -> bool;
+use crate::num::to_u64;
+use crate::util::{Error, Result};
 
 /// What the compressor does besides compressing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -229,152 +219,53 @@ pub fn describe(profile: &Profile) -> String {
     if profile.name.is_empty() { profile.to_string() } else { format!("{profile} ({})", profile.name) }
 }
 
-// --- generators -------------------------------------------------------------------
-
-/// Runs one step of a compressor on a reusable buffer and hands the output, if
-/// any, to the sink. Its methods return false when the sink wants no more.
-struct Emit<'sink, 'data> {
-    /// Where the output goes.
-    sink: &'sink mut Sink<'data>,
-    /// The output of one step.
-    buf: Vec<u8>,
-}
-
-impl Emit<'_, '_> {
-    /// Feed `input` to the compressor.
-    fn compress(&mut self, co: &mut Deflater, input: &[u8]) -> Result<bool> {
-        self.buf.clear();
-        co.compress(input, &mut self.buf)?;
-        Ok(self.buf.is_empty() || (self.sink)(&self.buf))
-    }
-    /// Flush the compressor.
-    fn flush(&mut self, co: &mut Deflater, mode: FlushMode) -> Result<bool> {
-        self.buf.clear();
-        co.flush(mode, &mut self.buf)?;
-        Ok(self.buf.is_empty() || (self.sink)(&self.buf))
-    }
-    /// End the stream.
-    fn finish(&mut self, co: &mut Deflater) -> Result<bool> {
-        self.buf.clear();
-        co.finish(&mut self.buf)?;
-        Ok(self.buf.is_empty() || (self.sink)(&self.buf))
-    }
-}
-
 /// A fresh compressor with the profile's settings.
 fn deflater(profile: &Profile) -> Result<Deflater> {
-    let mut co = Deflater::new(&profile.settings)?;
+    let mut deflater = Deflater::new(&profile.settings)?;
     if let Some(tune) = profile.tune {
-        co.tune(tune)?;
+        deflater.tune(tune)?;
     }
-    Ok(co)
+    Ok(deflater)
 }
 
-/// `data` compressed without block breaks or full flushes.
-fn plain(data: &[u8], profile: &Profile, mut sink: Sink) -> Result<bool> {
-    let mut co = deflater(profile)?;
-    let mut emit = Emit { sink: &mut sink, buf: Vec::with_capacity(STREAM_CHUNK) };
-    for piece in data.chunks(STREAM_CHUNK) {
-        if !emit.compress(&mut co, piece)? {
-            return Ok(false);
+/// The flushes that `profile` makes in a part of `unpacked` bytes that was
+/// interrupted at `breaks`. An error when it cannot have been.
+fn events(profile: &Profile, breaks: &Breaks, unpacked: u64) -> Result<Vec<Event>> {
+    let each = |offsets: &[u64], mode| offsets.iter().map(|&at| Event { at, modes: vec![mode] }).collect::<Vec<_>>();
+    match (profile.flush, breaks) {
+        (Flush::None, Breaks::None) => Ok(Vec::new()),
+        // a block that ends with the data needs no cut
+        (Flush::None, Breaks::BlockEnds(offsets)) if fittable(profile) => {
+            let mut cuts = each(offsets, FlushMode::Block);
+            cuts.retain(|cut| cut.at != unpacked);
+            Ok(cuts)
+        }
+        (Flush::Sync, Breaks::None) => Ok(each(&[unpacked], FlushMode::Sync)),
+        // Word flushes after every piece the part was handed over in, the last one too
+        (Flush::Full, Breaks::None) => Ok(each(&[unpacked], FlushMode::Full)),
+        (Flush::Full, Breaks::FullFlushes(offsets)) => {
+            let mut all = each(offsets, FlushMode::Full);
+            all.extend(each(&[unpacked], FlushMode::Full));
+            Ok(all)
+        }
+        (_, Breaks::FullFlushes(_)) => {
+            Err(Error::new(format!("profile {} has no full flushes to replay", describe(profile))))
+        }
+        (_, Breaks::BlockEnds(_)) => {
+            Err(Error::new(format!("profile {} cannot replay block breaks", describe(profile))))
         }
     }
-    if profile.flush == Flush::Sync && !emit.flush(&mut co, FlushMode::Sync)? {
-        return Ok(false);
-    }
-    emit.finish(&mut co)
-}
-
-/// `Flush::Full` (Word: memLevel 7, deflateTune(8, 4, 258, 32)): a full flush
-/// after every piece the part was handed over in, then the end.
-fn stream_full_flushes(data: &[u8], profile: &Profile, flush_offsets: &[u64], mut sink: Sink) -> Result<bool> {
-    let mut co = deflater(profile)?;
-    let mut emit = Emit { sink: &mut sink, buf: Vec::with_capacity(STREAM_CHUNK) };
-    let n = to_u64(data.len());
-    let mut prev = 0_u64;
-    let bounds = flush_offsets.iter().copied().chain(iter::once(n));
-    for bound in bounds {
-        // nothing when the offsets go back or past the end
-        let piece = data.get(to_usize(prev)..to_usize(bound.min(n))).unwrap_or_default();
-        for chunk in piece.chunks(STREAM_CHUNK) {
-            if !emit.compress(&mut co, chunk)? {
-                return Ok(false);
-            }
-        }
-        if !emit.flush(&mut co, FlushMode::Full)? {
-            return Ok(false);
-        }
-        prev = bound;
-    }
-    emit.finish(&mut co)
 }
 
 /// Raw deflate for one entry under `profile`, replaying `breaks`. False when
 /// the sink stopped it.
-pub fn stream_entry(data: &[u8], profile: &Profile, breaks: &Breaks, sink: Sink) -> Result<bool> {
-    if profile.flush == Flush::Full {
-        return stream_full_flushes(data, profile, if let Breaks::FullFlushes(at) = breaks { at } else { &[] }, sink);
-    }
-    if matches!(breaks, Breaks::FullFlushes(_)) {
-        return Err(Error::new(format!("profile {} has no full flushes to replay", describe(profile))));
-    }
-    if fittable(profile) {
-        return breaks::stream_with_breaks(
-            data,
-            if let Breaks::BlockEnds(at) = breaks { at } else { &[] },
-            &profile.settings,
-            sink,
-        );
-    }
-    if *breaks != Breaks::None {
-        return Err(Error::new(format!("profile {} cannot replay block breaks", describe(profile))));
-    }
-    plain(data, profile, sink)
+fn stream_entry(data: &[u8], profile: &Profile, breaks: &Breaks, sink: Sink) -> Result<bool> {
+    stream(deflater(profile)?, data, &events(profile, breaks, to_u64(data.len()))?, sink)
 }
 
-/// `stream_entry` into memory.
+/// The whole stream in memory.
 pub fn compress_entry(data: &[u8], profile: &Profile, breaks: &Breaks) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len() / 3 + 64);
-    stream_entry(data, profile, breaks, &mut |bytes| {
-        out.extend_from_slice(bytes);
-        true
-    })?;
-    Ok(out)
-}
-
-/// A sink that compares against `target` and stops at the first difference.
-pub struct Compare<'target> {
-    /// The bytes the stream should have.
-    pub target: &'target [u8],
-    /// How many bytes agreed so far; never more than `target` has.
-    pub pos: usize,
-    /// A difference was found.
-    pub diverged: bool,
-    /// `matching_prefix`'s answer once the stream stops.
-    pub prefix: usize,
-}
-
-impl<'target> Compare<'target> {
-    /// A comparison that has seen nothing yet.
-    pub fn new(target: &'target [u8]) -> Self {
-        Compare { target, pos: 0, diverged: false, prefix: 0 }
-    }
-    /// Compare the next bytes of the stream; false when they differ.
-    pub fn feed(&mut self, bytes: &[u8]) -> bool {
-        let (_, wanted) = self.target.split_at(self.pos);
-        if !wanted.starts_with(bytes) {
-            self.prefix = self.pos + common_prefix(bytes, wanted);
-            self.diverged = true;
-            return false;
-        }
-        self.pos += bytes.len();
-        self.prefix = self.pos;
-        true
-    }
-    /// Whether every piece agreed and the stream is exactly `target`.
-    pub fn matches(&self) -> bool {
-        !self.diverged && self.pos == self.target.len()
-    }
+    stream_to_vec(deflater(profile)?, data, &events(profile, breaks, to_u64(data.len()))?)
 }
 
 /// True when `profile` reproduces `target` exactly (stops at the first differing block).

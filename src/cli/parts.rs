@@ -3,7 +3,7 @@
 use super::filter::read_stdin;
 use super::repo_dir;
 use crate::git;
-use crate::integration::{setup, track};
+use crate::integration::{checkout, setup};
 use crate::storage::container::{self, Pruned};
 use crate::text;
 use crate::util::Result;
@@ -29,7 +29,7 @@ pub fn verify(rev: Option<&str>) -> Result<i32> {
 /// Name the files of the working tree that hold pointer text; whether there are any.
 fn worktree_pointers() -> bool {
     let Some(repo) = repo_dir() else { return false };
-    let found = track::pointer_files(&repo, &[], None).unwrap_or_default();
+    let found = checkout::pointer_files(&repo, &[], None).unwrap_or_default();
     for path in &found {
         println!("POINTER TEXT  {}", text::one_line(path));
     }

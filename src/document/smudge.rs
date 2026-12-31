@@ -14,7 +14,7 @@ use git2::Repository;
 use crate::compression::breaks::Breaks;
 use crate::compression::profiles;
 use crate::compression::zlib::crc32_of;
-use crate::compression::{deduce, patch, preflate};
+use crate::compression::{patch, preflate, stream};
 use crate::document::smudge::parts::{Parts, read_parts};
 use crate::document::zip_writer::{self, Content, METHOD_DEFLATE, METHOD_STORE};
 use crate::document::{layout_patch, part_paths, reuse, verified};
@@ -81,7 +81,7 @@ fn compressed(parts: &Parts, n: usize, entry: &Entry, main: &MainProfile, raw: &
     let unknown = || Error::new(format!("{}: nothing says how it was compressed", entry.name));
     match &entry.recipe {
         Recipe::Model { model, residual } => {
-            let stream = deduce::compress(raw, model)?;
+            let stream = stream::compress(raw, model)?;
             if *residual {
                 patch::apply_patch(&stream, parts.need(&part_paths::residual_path(n, entry))?)
             } else {
