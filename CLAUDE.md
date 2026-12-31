@@ -30,13 +30,14 @@ cargo build --release
 cargo suite            # every test; one file: cargo suite branches::
 cargo coverage         # the lines of src/ that no test runs; needs cargo-llvm-cov
 cargo perf             # slower than origin/main? See tests/README.md, "Performance"
+cargo downloads        # the download for this system, into dist/; cargo test-downloads installs from it
 ```
 
 Before every commit, both without a complaint:
 
 ```bash
-cargo fmt --check                          # layout: rustfmt.toml, lines up to 120
-cargo clippy --all-targets --features fault-injection -- -D warnings
+cargo fmt --all --check                    # layout: rustfmt.toml, lines up to 120
+cargo clippy --workspace --all-targets --features fault-injection -- -D warnings
 ```
 
 Run clippy on Windows too when code for Windows changed, and once without `--features fault-injection` when `debug_fail` did.

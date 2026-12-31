@@ -12,7 +12,7 @@
 The checks that run here also run on your own machine:
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets --features fault-injection -- -D warnings
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --features fault-injection -- -D warnings
 cargo suite
 ```

@@ -4,7 +4,7 @@ This guide shows you how to make the files people install zippy-git from. You ru
 
 ## Before you start
 
-You need what [installing from source](install.md#install-from-source) needs, and Python 3.12 or newer. On Linux also `objcopy` (package `binutils`) and:
+You need what [installing from source](install.md#install-from-source) needs. On Linux also `objcopy` (package `binutils`) and [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) with zig, which is easiest to get with pip:
 
 ```bash
 pip install cargo-zigbuild ziglang
@@ -15,7 +15,7 @@ They build for glibc 2.28, so the program also runs on Linux systems older than 
 ## Build
 
 ```bash
-python packaging/build.py
+cargo downloads
 ```
 
 The result is in `dist/`:
@@ -29,12 +29,12 @@ The result is in `dist/`:
 
 The version comes from `Cargo.toml`. `THIRD-PARTY-LICENSES.txt` is collected from the packages in `Cargo.lock` at each build.
 
-To have one `SHA256SUMS` for both systems, copy the Windows files into `dist/` on Linux and run `python packaging/build.py --no-build`.
+To have one `SHA256SUMS` for both systems, copy the Windows files into `dist/` on Linux and run `cargo downloads --no-build`.
 
 ## Test
 
 ```bash
-python packaging/test_download.py
+cargo test-downloads
 ```
 
 This installs from the newest download in `dist/` with a temporary home folder, stores and restores a document, and upgrades. Your own git settings and `PATH` stay as they are.
@@ -42,7 +42,7 @@ This installs from the newest download in `dist/` with a temporary home folder, 
 Run the test suite against the unpacked program too, because it is built with other settings than `cargo build` uses:
 
 ```bash
-ZIPPY_BIN=/path/to/unpacked/git-zippy cargo test --release --test suite
+ZIPPY_BIN=/path/to/unpacked/git-zippy cargo test --release --no-fail-fast --test suite
 ```
 
 In PowerShell, set the variable first: `$env:ZIPPY_BIN = "C:\path\to\unpacked\git-zippy.exe"`.

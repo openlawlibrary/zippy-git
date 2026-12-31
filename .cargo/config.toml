@@ -8,3 +8,7 @@ coverage = "llvm-cov --release --features fault-injection --no-fail-fast --ignor
 # `cargo perf`: is this version slower than another one? See tests/README.md.
 # In its own folder too: `cargo bench` would replace target/release/git-zippy.
 perf = "bench --bench perf --target-dir target-perf --"
+# `cargo downloads`: the download for this system, into dist/; `cargo
+# test-downloads` installs from it. See docs/how-to/build-the-downloads.md.
+downloads = "run --package zippy-git-packaging --target-dir target-packaging --"
+test-downloads = "test --package zippy-git-packaging --target-dir target-packaging"

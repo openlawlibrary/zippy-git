@@ -14,6 +14,10 @@ repository = "https://github.com/openlawlibrary/zippy-git"
 # `cargo package --list`.
 include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
+[workspace]
+# `cargo downloads`: a program of its own, never published
+members = ["packaging"]
+
 [[bin]]
 # git finds the `git zippy` command by this file name
 name = "git-zippy"

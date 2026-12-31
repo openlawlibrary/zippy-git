@@ -15,6 +15,6 @@ Nothing is released yet. This will be version 0.1.0, with pointer format 1.0.
 - `git zippy track`, `untrack` and `convert` choose which files are stored unpacked. With `--lfs`, images inside documents go to Git LFS.
 - `git zippy checkout`, `verify`, `sync` and `prune` restore, check, publish and tidy the stored parts.
 - `git zippy env` and `profiles` show what is installed and which compressors are known.
-- Downloads for Linux and Windows (x86-64) with install scripts can be built with `packaging/build.py`.
+- Downloads for Linux and Windows (x86-64) with install scripts can be built with `cargo downloads`.
 
 [Unreleased]: https://github.com/openlawlibrary/zippy-git/commits/main

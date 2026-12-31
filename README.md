@@ -4,7 +4,7 @@ A git extension that stores zip-based documents (`.docx`, `.odt`, `.epub`) unpac
 
 ## Install
 
-One download per system, with an install script: see [docs/how-to/install.md](docs/how-to/install.md). `python packaging/build.py` makes them ([how](docs/how-to/build-the-downloads.md)).
+One download per system, with an install script: see [docs/how-to/install.md](docs/how-to/install.md). `cargo downloads` makes them ([how](docs/how-to/build-the-downloads.md)).
 
 ## Build
 
@@ -57,7 +57,7 @@ The user documentation is in [`docs/`](docs/index.md): a tutorial, how-to guides
 | the other files in `src/` | what all of these use: running git (`git`), text for people (`text`), limits, threads, the log |
 | `benches/` | `cargo perf`, which compares the speed of two versions |
 | `tests/` | the test suite and the saved documents it compares with |
-| `packaging/` | the downloads: build script, install scripts and their tests |
+| `packaging/` | the downloads: `cargo downloads`, which builds them, the install scripts and their tests |
 
 Each folder of `src/` uses only what stands below it in the table; a test (`layers`) checks that.
 
